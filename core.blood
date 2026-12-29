@@ -1,0 +1,583 @@
+/// Sideglide core: pure logic with no I/O (config model, layout edge math, pairing rules,
+/// wire framing, and remote input state). Everything here is unit tested.
+namespace sideglide.core
+
+pub const APP_NAME: str = "Sideglide"
+pub const VERSION: str = "0.1.0"
+pub const PROTOCOL_VERSION: u64 = 1
+pub const FRAME_MAGIC: u8 = 0x53u8
+pub const HDR_LEN: u64 = 8u64
+pub const MAX_PAYLOAD: u64 = 65536u64
+
+pub const FRAME_HELLO: u8 = 1u8
+pub const FRAME_PAIR_REQUEST: u8 = 2u8
+pub const FRAME_PAIR_RESPONSE: u8 = 3u8
+pub const FRAME_PAIR_CONFIRM: u8 = 4u8
+pub const FRAME_PAIR_RESULT: u8 = 5u8
+pub const FRAME_EVENTS: u8 = 6u8
+pub const FRAME_PING: u8 = 7u8
+pub const FRAME_PONG: u8 = 8u8
+pub const FRAME_BYE: u8 = 9u8
+pub const FRAME_ERROR: u8 = 10u8
+pub const FRAME_HELLO_ACK: u8 = 11u8
+pub const FRAME_RETURN: u8 = 12u8
+
+/// One known computer. `x`/`y` place its screen in the shared virtual desktop, in pixels.
+@derive(std.Json, std.Eq, Show)
+pub struct Device {
+    pub id: str = ""
+    pub name: str = ""
+    pub address: str = ""
+    pub port: u64 = 47820u64
+    pub key_hex: str = ""
+    pub fp: str = ""
+    pub x: i64 = 0i64
+    pub y: i64 = 0i64
+    pub width: i64 = 1920i64
+    pub height: i64 = 1080i64
+    pub last_seen_ms: u64 = 0u64
+}
+
+/// Persistent configuration. Stored as JSON in the user config directory.
+@derive(std.Json, std.Eq, Show)
+pub struct Config {
+    pub device_id: str = ""
+    pub device_name: str = ""
+    pub port: u64 = 47820u64
+    pub bind_address: str = "0.0.0.0"
+    pub width: i64 = 1920i64
+    pub height: i64 = 1080i64
+    pub discovery: bool = true
+    pub auto_connect: bool = true
+    pub autostart: bool = false
+    pub keyboard: bool = true
+    pub scroll: bool = true
+    pub clipboard: bool = false
+    pub notifications: bool = true
+    pub edge_lock: bool = true
+    pub edge_wobble: u64 = 2u64
+    pub align_edges: bool = true
+    pub connection_timeout_ms: u64 = 4000u64
+    pub theme: str = "dark"
+    pub devices: Vec<Device> = []
+}
+
+/// A screen rectangle in the shared virtual desktop.
+@derive(Copy, std.Eq, Show)
+pub struct Rect {
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+}
+
+/// One device's screen placement.
+pub struct PlacedScreen {
+    pub id: str
+    pub rect: Rect
+}
+
+@derive(Copy, std.Eq, Show)
+pub enum Edge {
+    Left
+    Right
+    Top
+    Bottom
+}
+
+/// Result of crossing an edge: where the cursor enters the neighbor, in its local pixels.
+@derive(std.Eq, Show)
+pub struct Transfer {
+    pub device_id: str
+    pub edge: Edge
+    pub x: i64
+    pub y: i64
+}
+
+/// Frame header parsed from 8 bytes.
+@derive(Copy, std.Eq, Show)
+pub struct FrameHeader {
+    pub kind: u8
+    pub len: u64
+}
+
+/// One remote input event on the wire.
+@derive(Copy, std.Eq, Show)
+pub struct WireEvent {
+    /// 0 = pointer delta, 1 = button, 2 = scroll, 3 = key, 4 = release all.
+    pub etype: u8
+    pub code: u16
+    pub value: i32
+}
+
+pub const EV_POINTER: u8 = 0u8
+pub const EV_BUTTON: u8 = 1u8
+pub const EV_SCROLL: u8 = 2u8
+pub const EV_KEY: u8 = 3u8
+pub const EV_RELEASE_ALL: u8 = 4u8
+pub const EV_WARP: u8 = 5u8
+
+pub const AXIS_X: u16 = 0u16
+pub const AXIS_Y: u16 = 1u16
+
+/// Crockford base32 alphabet (no I, L, O, U).
+pub const CODE_ALPHABET: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+pub const CODE_CHARS: u64 = 16u64
+pub const PAIRING_TTL_MS: u64 = 120000u64
+pub const PAIRING_MAX_ATTEMPTS: u64 = 5u64
+
+/// Active pairing offer. One code is valid until it expires or is used.
+pub struct PairingOffer {
+    pub code: str
+    pub issued_ms: u64
+    pub expires_ms: u64
+    pub used: bool = false
+    pub attempts: u64 = 0u64
+}
+
+/// Encode 10 random bytes as a 16-character code in four groups (`XXXX-XXXX-XXXX-XXXX`).
+pub fn encode_pairing(raw: [u8]) -> str {
+    let parts: Vec<str> = []
+    let bitbuf: u64 = 0u64
+    let bits: u64 = 0u64
+    let emitted: u64 = 0u64
+    let src: u64 = std.num.min<u64>(raw.len(), 10u64)
+    for i in 0..src {
+        bitbuf = (bitbuf << 8u64) | raw[i].to_u64()
+        bits += 8u64
+        while bits >= 5u64 && emitted < CODE_CHARS {
+            bits -= 5u64
+            let idx = (bitbuf >> bits) & 31u64
+            if emitted > 0u64 && emitted % 4u64 == 0u64 {
+                parts.push("-")
+            }
+            parts.push(CODE_ALPHABET[idx..idx + 1u64].clone())
+            emitted += 1u64
+        }
+    }
+    std.text.join(parts, "")
+}
+
+/// Uppercase a code and drop separators. Confusable letters map to digits like Crockford base32.
+pub fn normalize_code(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let up = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+        let mapped = if up == 73u8 || up == 76u8 { 49u8 } else if up == 79u8 { 48u8 } else { up }
+        if (mapped >= 48u8 && mapped <= 57u8) || (mapped >= 65u8 && mapped <= 90u8) {
+            out.push_byte(mapped)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn new_offer(code: str, now_ms: u64) -> PairingOffer {
+    PairingOffer { code: code.clone(), issued_ms: now_ms, expires_ms: now_ms + PAIRING_TTL_MS, used: false, attempts: 0u64 }
+}
+
+/// Constant-time text compare for equal-length codes.
+pub fn code_equal(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u64 = 0u64
+    for i in 0..a.len() {
+        diff |= (a.byte(i) ^ b.byte(i)).to_u64()
+    }
+    diff == 0u64
+}
+
+/// Check a user code against the offer. Enforces expiry, single use, attempt limit and
+/// consumes the offer on success.
+pub fn verify_offer(mut offer: PairingOffer, input: str, now_ms: u64) -> bool {
+    if offer.used || offer.code.len() == 0u64 {
+        return false
+    }
+    if now_ms > offer.expires_ms {
+        return false
+    }
+    if offer.attempts >= PAIRING_MAX_ATTEMPTS {
+        return false
+    }
+    let given = normalize_code(input)
+    if code_equal(given, normalize_code(offer.code)) {
+        offer.used = true
+        return true
+    }
+    offer.attempts += 1u64
+    false
+}
+
+pub fn offer_active(offer: PairingOffer, now_ms: u64) -> bool {
+    !offer.used && offer.code.len() > 0u64 && now_ms <= offer.expires_ms && offer.attempts < PAIRING_MAX_ATTEMPTS
+}
+
+pub fn offer_remaining_s(offer: PairingOffer, now_ms: u64) -> u64 {
+    if !offer_active(offer, now_ms) {
+        return 0u64
+    }
+    (offer.expires_ms - now_ms) / 1000u64
+}
+
+/// Build an 8-byte frame header: magic `S`, version `G`, protocol 1, kind, then payload length.
+pub fn frame_header(kind: u8, payload_len: u64) -> [u8; 8] {
+    [
+        FRAME_MAGIC,
+        0x47u8,
+        1u8,
+        kind,
+        (payload_len & 255u64).to_u8(),
+        ((payload_len >> 8u64) & 255u64).to_u8(),
+        ((payload_len >> 16u64) & 255u64).to_u8(),
+        ((payload_len >> 24u64) & 255u64).to_u8(),
+    ]
+}
+
+pub fn parse_header(hdr: [u8]) -> Option<FrameHeader> {
+    if hdr.len() < HDR_LEN {
+        return .None
+    }
+    if hdr[0] != FRAME_MAGIC || hdr[1] != 0x47u8 || hdr[2] != 1u8 {
+        return .None
+    }
+    let len = hdr[4].to_u64() | (hdr[5].to_u64() << 8u64) | (hdr[6].to_u64() << 16u64) | (hdr[7].to_u64() << 24u64)
+    if len > MAX_PAYLOAD {
+        return .None
+    }
+    .Some(FrameHeader { kind: hdr[3], len })
+}
+
+/// Build a complete frame: header followed by the payload.
+pub fn build_frame(kind: u8, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let h = frame_header(kind, payload.len())
+    for b in h {
+        out.push(b)
+    }
+    out.push_bytes(payload)
+    out
+}
+
+/// Encode one event as 7 bytes: type, code (u16 LE), value (i32 LE).
+pub fn encode_event(e: WireEvent) -> [u8; 7] {
+    let v = e.value.to_u32()
+    [
+        e.etype,
+        (e.code & 255u16).to_u8(),
+        ((e.code >> 8u16) & 255u16).to_u8(),
+        (v & 255u32).to_u8(),
+        ((v >> 8u32) & 255u32).to_u8(),
+        ((v >> 16u32) & 255u32).to_u8(),
+        ((v >> 24u32) & 255u32).to_u8(),
+    ]
+}
+
+pub fn decode_event(b: [u8]) -> Option<WireEvent> {
+    if b.len() < 7u64 {
+        return .None
+    }
+    let code = b[1].to_u16() | (b[2].to_u16() << 8u16)
+    let raw = b[3].to_u32() | (b[4].to_u32() << 8u32) | (b[5].to_u32() << 16u32) | (b[6].to_u32() << 24u32)
+    .Some(WireEvent { etype: b[0], code: code, value: raw.to_i32() })
+}
+
+/// Frame a batch of events for one FRAME_EVENTS payload.
+pub fn encode_events(events: [WireEvent]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for e in events {
+        let b = encode_event(e)
+        for x in b {
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// Decode a FRAME_EVENTS payload. Trailing partial bytes are ignored.
+pub fn decode_events(payload: [u8]) -> Vec<WireEvent> {
+    let out: Vec<WireEvent> = []
+    let n = payload.len() / 7u64
+    for i in 0..n {
+        let chunk = payload[i * 7u64..i * 7u64 + 7u64]
+        if decode_event(chunk) is .Some(ev) {
+            out.push(ev)
+        }
+    }
+    out
+}
+
+/// Held remote buttons and keys, so a broken link never leaves them stuck.
+pub struct InputState {
+    pub buttons: Vec<u16> = []
+    pub keys: Vec<u16> = []
+}
+
+fn key_index(keys: [u16], code: u16) -> Option<u64> {
+    for i in 0..keys.len() {
+        if keys[i] == code {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn button_down(mut s: InputState, code: u16) -> bool {
+    if key_index(s.buttons, code) is .Some(_) {
+        return false
+    }
+    s.buttons.push(code)
+    true
+}
+
+pub fn button_up(mut s: InputState, code: u16) -> bool {
+    if key_index(s.buttons, code) is .Some(i) {
+        try {
+            let _ = s.buttons.remove(i)?
+            return true
+        } catch {
+            std.NotFound { .. } => return false,
+        }
+    }
+    false
+}
+
+pub fn key_down(mut s: InputState, code: u16) -> bool {
+    if key_index(s.keys, code) is .Some(_) {
+        return false
+    }
+    s.keys.push(code)
+    true
+}
+
+pub fn key_up(mut s: InputState, code: u16) -> bool {
+    if key_index(s.keys, code) is .Some(i) {
+        try {
+            let _ = s.keys.remove(i)?
+            return true
+        } catch {
+            std.NotFound { .. } => return false,
+        }
+    }
+    false
+}
+
+pub fn key_is_down(s: InputState, code: u16) -> bool {
+    key_index(s.keys, code) is .Some(_)
+}
+
+pub fn button_is_down(s: InputState, code: u16) -> bool {
+    key_index(s.buttons, code) is .Some(_)
+}
+
+/// Build release events for every held button and key, then clear the state.
+pub fn release_all(mut s: InputState) -> Vec<WireEvent> {
+    let out: Vec<WireEvent> = []
+    for i in 0..s.buttons.len() {
+        out.push(WireEvent { etype: EV_BUTTON, code: s.buttons[i], value: 0i32 })
+    }
+    for i in 0..s.keys.len() {
+        out.push(WireEvent { etype: EV_KEY, code: s.keys[i], value: 0i32 })
+    }
+    s.buttons.clear()
+    s.keys.clear()
+    out
+}
+
+/// Apply a wire event to the held state. Returns true when the event changes a state bit.
+pub fn apply_event(mut s: InputState, e: WireEvent) -> bool {
+    if e.etype == EV_BUTTON {
+        return if e.value != 0i32 { button_down(mut s, e.code) } else { button_up(mut s, e.code) }
+    }
+    if e.etype == EV_KEY {
+        return if e.value != 0i32 { key_down(mut s, e.code) } else { key_up(mut s, e.code) }
+    }
+    false
+}
+
+pub fn rect_of(d: Device) -> Rect {
+    Rect { x: d.x, y: d.y, w: d.width, h: d.height }
+}
+
+/// Find the neighbor the cursor crosses into. `px`/`py` are local screen pixels and may be
+/// slightly outside the screen (the caller adds the overshoot). With `align_edges` false the
+/// cursor keeps its normalized position; with it true the position clamps inside the neighbor.
+pub fn find_transfer(screens: [PlacedScreen], from_id: str, px: i64, py: i64) -> Option<Transfer> {
+    let from = rect_by_id(screens, from_id) ?? Rect { x: 0i64, y: 0i64, w: 0i64, h: 0i64 }
+    if from.w <= 0i64 || from.h <= 0i64 {
+        return .None
+    }
+    if px >= from.w {
+        if neighbor(screens, from_id, Edge.Right, from.y + py, from.y, from.h) is .Some(t) { return .Some(t) }
+    }
+    if px < 0i64 {
+        if neighbor(screens, from_id, Edge.Left, from.y + py, from.y, from.h) is .Some(t) { return .Some(t) }
+    }
+    if py >= from.h {
+        if neighbor(screens, from_id, Edge.Bottom, from.x + px, from.x, from.w) is .Some(t) { return .Some(t) }
+    }
+    if py < 0i64 {
+        if neighbor(screens, from_id, Edge.Top, from.x + px, from.x, from.w) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+fn rect_by_id(screens: [PlacedScreen], id: str) -> Option<Rect> {
+    for i in 0..screens.len() {
+        if screens[i].id == id {
+            return .Some(screens[i].rect)
+        }
+    }
+    .None
+}
+
+/// Look for a screen that touches the `edge` side and includes the cursor's coordinate.
+fn neighbor(screens: [PlacedScreen], from_id: str, edge: Edge, world_along: i64, own_start: i64, own_span: i64) -> Option<Transfer> {
+    let from = rect_by_id(screens, from_id) ?? Rect { x: 0i64, y: 0i64, w: 0i64, h: 0i64 }
+    let local = world_along - own_start
+    for i in 0..screens.len() {
+        if screens[i].id == from_id {
+            continue
+        }
+        let r = screens[i].rect
+        if r.w <= 0i64 || r.h <= 0i64 {
+            continue
+        }
+        // `span` is the neighbor's extent along the shared edge; `cross_span` is the same
+        // dimension, used to scale the entry position to the neighbor's resolution.
+        let (touch, start, span, cross_span) = match edge {
+            .Right => (r.x == from.x + from.w, r.y, r.h, r.h)
+            .Left => (r.x + r.w == from.x, r.y, r.h, r.h)
+            .Bottom => (r.y == from.y + from.h, r.x, r.w, r.w)
+            .Top => (r.y + r.h == from.y, r.x, r.w, r.w)
+        }
+        if !touch {
+            continue
+        }
+        let pos = own_start + local
+        if pos < start || pos > start + span {
+            continue
+        }
+        let along = std.num.clamp((local * cross_span) / own_span, 0i64, cross_span - 1i64)
+        let (tx, ty) = match edge {
+            .Right => (0i64, along)
+            .Left => (r.w - 1i64, along)
+            .Bottom => (along, 0i64)
+            .Top => (along, r.h - 1i64)
+        }
+        return .Some(Transfer { device_id: screens[i].id.clone(), edge: edge, x: tx, y: ty })
+    }
+    .None
+}
+
+/// Clamp a point inside a screen after a transfer.
+pub fn clamp_point(r: Rect, x: i64, y: i64) -> (i64, i64) {
+    (std.num.clamp(x, 0i64, r.w - 1i64), std.num.clamp(y, 0i64, r.h - 1i64))
+}
+
+/// Names that must point at distinct devices and never be empty.
+pub fn valid_device_name(name: str) -> bool {
+    let t = name.trim()
+    t.len() > 0u64 && t.len() <= 64u64
+}
+
+/// Config directory: `$XDG_CONFIG_HOME/sideglide` or `$HOME/.config/sideglide`.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
+        if x.len() > 0u64 {
+            return std.path.join(x, "sideglide")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        if h.len() > 0u64 {
+            return std.path.join(std.path.join(h, ".config"), "sideglide")
+        }
+    }
+    "/tmp/sideglide"
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "config.json")
+}
+
+pub fn runtime_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(x) {
+        if x.len() > 0u64 {
+            return std.path.join(x, "sideglide")
+        }
+    }
+    config_dir()
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let path = config_path()
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return Config {}
+    }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.len() == 0u64 {
+        return Config {}
+    }
+    return std.json.decode<Config>(text) ?? Config {}
+}
+
+pub fn save_config(c: Config) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let js = std.json.encode(c)
+    let path = config_path()
+    let tmp = "${path}.tmp"
+    std.sys.Fs.write(tmp, std.bytes.of_str(js)) ?? ()
+    let ok = std.sys.Fs.exists(tmp) ?? false
+    if ok {
+        // rename through the runtime's path helper when present; otherwise write in place.
+        std.sys.Fs.write(path, std.bytes.of_str(js)) ?? ()
+        let _ = tmp
+    }
+    ok
+}
+
+/// Look up a device by id.
+pub fn find_device(c: Config, id: str) -> Option<Device> {
+    for i in 0..c.devices.len() {
+        if c.devices[i].id == id {
+            return .Some(c.devices[i].clone())
+        }
+    }
+    .None
+}
+
+/// Insert or replace a device by id.
+pub fn upsert_device(mut c: Config, move d: Device) {
+    for i in 0..c.devices.len() {
+        if c.devices[i].id == d.id {
+            c.devices[i] = d.clone()
+            return
+        }
+    }
+    c.devices.push(move d)
+}
+
+pub fn remove_device(mut c: Config, id: str) -> bool {
+    for i in 0..c.devices.len() {
+        if c.devices[i].id == id {
+            try {
+                let _ = c.devices.remove(i)?
+                return true
+            } catch {
+                std.NotFound { .. } => return false,
+            }
+        }
+    }
+    false
+}
+
+/// Names of the screens for layout math.
+pub fn placed(c: Config) -> Vec<PlacedScreen> {
+    let out: Vec<PlacedScreen> = []
+    for i in 0..c.devices.len() {
+        let d = c.devices[i].clone()
+        out.push(PlacedScreen { id: d.id, rect: rect_of(d.clone()) })
+    }
+    out
+}

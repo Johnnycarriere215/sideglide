@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sideglide
+GenericName=Keyboard and Mouse Sharing
+Comment=Share one keyboard and mouse across your computers
+Exec=sideglide
+Icon=sideglide
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=false
+StartupWMClass=sideglide

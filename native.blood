@@ -1,0 +1,48 @@
+/// Typed bindings to the native shim in `native/sg_native.c` and `native/sg_input.c`.
+/// These are the only foreign functions Sideglide uses: TLS, OS randomness/hashing,
+/// sockets, evdev/uinput. All protocol and policy logic stays in Blood.
+namespace sideglide.native
+
+@repr(C)
+pub struct RawInput {
+    pub etype: u16 = 0u16
+    pub code: u16 = 0u16
+    pub value: i32 = 0i32
+    pub kind: u8 = 0u8
+}
+
+pub shareable extern service Sys {
+    fn now_ms() -> u64 = "sg_now_ms"
+    fn sleep_ms(ms: i32) = "sg_sleep_ms"
+    fn rand(mut out: [u8]) -> i32 = "sg_rand"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "sg_sha256"
+    fn hmac_sha256(key: [u8], data: [u8], mut out: [u8]) -> i32 = "sg_hmac_sha256"
+    fn identity(cert: [u8], key: [u8], mut fp: [u8]) -> i32 = "sg_identity"
+    fn net_listen(ip: [u8], port: u16) -> i32 = "sg_net_listen"
+    fn net_accept(fd: i32, timeout_ms: i32) -> i32 = "sg_net_accept"
+    fn net_connect(ip: [u8], port: u16, timeout_ms: i32) -> i32 = "sg_net_connect"
+    fn tls_accept(fd: i32, cert: [u8], key: [u8], mut peer_fp: [u8]) -> u64 = "sg_tls_accept"
+    fn tls_connect(fd: i32, cert: [u8], key: [u8], expect_fp: [u8], mut peer_fp: [u8]) -> u64 = "sg_tls_connect"
+    fn tls_send(conn: u64, data: [u8]) -> i32 = "sg_tls_send"
+    fn tls_recv(conn: u64, mut buf: [u8], timeout_ms: i32) -> i32 = "sg_tls_recv"
+    fn tls_close(conn: u64) = "sg_tls_close"
+    fn udp_open(port: u16) -> i32 = "sg_udp_open"
+    fn udp_send(fd: i32, ip: [u8], port: u16, data: [u8]) -> i32 = "sg_udp_send"
+    fn udp_broadcast(fd: i32, port: u16, data: [u8]) -> i32 = "sg_udp_broadcast"
+    fn udp_recv(fd: i32, mut buf: [u8], mut src: [u8], timeout_ms: i32) -> i32 = "sg_udp_recv"
+    fn unix_listen(path: [u8]) -> i32 = "sg_unix_listen"
+    fn unix_connect(path: [u8], timeout_ms: i32) -> i32 = "sg_unix_connect"
+    fn fd_read(fd: i32, mut buf: [u8], timeout_ms: i32) -> i32 = "sg_fd_read"
+    fn fd_write(fd: i32, data: [u8]) -> i32 = "sg_fd_write"
+    fn fd_close(fd: i32) = "sg_fd_close"
+    fn peer_ip(fd: i32, mut buf: [u8]) -> i32 = "sg_peer_ip"
+    fn input_status() -> i32 = "sg_input_status"
+    fn input_open_capture() -> i32 = "sg_input_open_capture"
+    fn input_grab(on: i32) = "sg_input_grab"
+    fn input_poll(mut ev: RawInput, timeout_ms: i32) -> i32 = "sg_input_poll"
+    fn input_close_capture() = "sg_input_close_capture"
+    fn input_open_virtual() -> i32 = "sg_input_open_virtual"
+    fn input_emit(kind: u8, code: u16, value: i32) -> i32 = "sg_input_emit"
+    fn input_close_virtual() = "sg_input_close_virtual"
+    fn input_warp(x: i32, y: i32) -> i32 = "sg_input_warp"
+}

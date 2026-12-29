@@ -1,0 +1,149 @@
+/// `sideglide-ctl`: command line control for the Sideglide daemon. Also used by scripts and tests.
+namespace sideglide.ctl
+
+fn out(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    std.sys.Stdio.write_out(b.view_of()) ?? ()
+}
+
+fn fb_json() -> sideglide.control.Req {
+    sideglide.control.Req {}
+}
+
+fn print_status(st: sideglide.control.StatusInfo) needs { std.sys.Stdio } {
+    out("Device: ${st.device_name} (${st.device_id})\n")
+    out("Fingerprint: ${st.cert_fp}\n")
+    out("Port: ${st.port}  Screen: ${st.width}x${st.height}\n")
+    out("Input capture: ${st.input_capture}  Virtual input: ${st.input_virtual}\n")
+    if st.capture_error.len() > 0u64 {
+        out("Input note: ${st.capture_error}\n")
+    }
+    out("Session: ${st.session_state} ${st.session_peer}  RTT: ${st.rtt_ms} ms\n")
+    out("Pairing: ${st.pairing_active} ${st.pairing_code} (${st.pairing_remaining_s}s left)\n")
+    out("Stats: events sent ${st.events_sent}, received ${st.events_recv}, bytes sent ${st.bytes_sent}, received ${st.bytes_recv}, handshakes ${st.reconnects}\n")
+    out("Peers: ${st.peers.len()}\n")
+    for i in 0..st.peers.len() {
+        let p = st.peers[i]
+        out("  - ${p.name} [${p.id}] ${p.address}:${p.port} connected=${p.connected} pos=(${p.x},${p.y}) ${p.width}x${p.height}\n")
+    }
+}
+
+fn show_resp(r: sideglide.control.Resp, json: bool) needs { std.sys.Stdio, sideglide.native.Sys } {
+    if json {
+        let js = std.json.encode(r)
+        out("${js}\n")
+        return
+    }
+    if !r.ok {
+        out("error: ${r.error}\n")
+        return
+    }
+    if r.code.len() > 0u64 {
+        out("Pairing code: ${r.code}\n")
+        out("Expires in ${sideglide.core.offer_remaining_s(sideglide.core.PairingOffer { code: r.code.clone(), issued_ms: 0u64, expires_ms: r.expires_ms }, sideglide.native.Sys.now_ms())} seconds. Enter it on the other computer.\n")
+    } else if r.status.device_id.len() > 0u64 {
+        print_status(r.status.clone())
+    } else {
+        out("ok\n")
+    }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, sideglide.native.Sys } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        out("usage: sideglide-ctl <status|pair-start|pair-join|connect|disconnect|forget|rename|quit|ping> [args] [--json]\n")
+        return 0u8
+    }
+    let cmd = args[0].clone()
+    let json = false
+    for i in 0..args.len() {
+        if args[i] == "--json" {
+            json = true
+        }
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        out("usage: sideglide-ctl <command> [options] [--json]\n")
+        out("  status                            show daemon state\n")
+        out("  pair-start                        create a one-time pairing code on this computer\n")
+        out("  pair-cancel                       cancel the active pairing code\n")
+        out("  pair-join <ip> <code> [port]      pair with the computer showing the code\n")
+        out("  connect <id> | disconnect         open or close a session\n")
+        out("  forget <id>                       remove a paired computer\n")
+        out("  rename <name>                     rename this computer\n")
+        out("  ping                              check that the daemon is running\n")
+        out("  quit                              stop the daemon\n")
+        return 0u8
+    }
+    if cmd == "ping" {
+        let r = sideglide.control.simple("ping".clone())
+        if r is .None {
+            out("Sideglide daemon is not running.\n")
+            return 1u8
+        }
+        show_resp(r ?? sideglide.control.Resp {}, json)
+        return 0u8
+    }
+    if !sideglide.control.is_running() {
+        out("Sideglide daemon is not running.\n")
+        return 1u8
+    }
+    let req = fb_json()
+    if cmd == "status" {
+        req.cmd = "status".clone()
+    } else if cmd == "pair-start" {
+        req.cmd = "pair_start".clone()
+    } else if cmd == "pair-cancel" {
+        req.cmd = "pair_cancel".clone()
+    } else if cmd == "pair-join" {
+        if args.len() < 3u64 {
+            out("usage: sideglide-ctl pair-join <ip> <code> [port]\n")
+            return 2u8
+        }
+        req.cmd = "pair_join".clone()
+        req.host = args[1].clone()
+        req.code = args[2].clone()
+        if args.len() > 3u64 {
+            req.port = std.num.parse_u64(args[3].clone()) ?? 0u64
+        }
+    } else if cmd == "connect" {
+        if args.len() < 2u64 {
+            out("usage: sideglide-ctl connect <id>\n")
+            return 2u8
+        }
+        req.cmd = "connect".clone()
+        req.id = args[1].clone()
+    } else if cmd == "disconnect" {
+        req.cmd = "disconnect".clone()
+    } else if cmd == "forget" {
+        if args.len() < 2u64 {
+            out("usage: sideglide-ctl forget <id>\n")
+            return 2u8
+        }
+        req.cmd = "forget".clone()
+        req.id = args[1].clone()
+    } else if cmd == "rename" {
+        if args.len() < 2u64 {
+            out("usage: sideglide-ctl rename <name>\n")
+            return 2u8
+        }
+        req.cmd = "rename".clone()
+        req.name = args[1].clone()
+    } else if cmd == "quit" {
+        req.cmd = "quit".clone()
+    } else {
+        out("unknown command: ${cmd}\n")
+        return 2u8
+    }
+    let resp = sideglide.control.request(req, 15000)
+    if resp is .None {
+        out("No response from the daemon.\n")
+        return 1u8
+    }
+    let r = resp ?? sideglide.control.Resp {}
+    show_resp(r.clone(), json)
+    if r.ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sideglide.native.Sys } { run() }
+}

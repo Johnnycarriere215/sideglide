@@ -1,0 +1,48 @@
+Package {
+    name: "sideglide"
+    version: "0.1.0"
+    entry: "sideglide.ui.main"
+    deps: [Dep { name: "ui", source: .Path { path: "vendor/ui" }, allow_ffi: true }, Dep { name: "ui.tokens" }]
+    ffi: Ffi {
+        symbols: [
+            "sg_now_ms",
+            "sg_sleep_ms",
+            "sg_rand",
+            "sg_sha256",
+            "sg_hmac_sha256",
+            "sg_identity",
+            "sg_net_listen",
+            "sg_net_accept",
+            "sg_net_connect",
+            "sg_tls_accept",
+            "sg_tls_connect",
+            "sg_tls_send",
+            "sg_tls_recv",
+            "sg_tls_close",
+            "sg_udp_open",
+            "sg_udp_send",
+            "sg_udp_broadcast",
+            "sg_udp_recv",
+            "sg_unix_listen",
+            "sg_unix_connect",
+            "sg_fd_read",
+            "sg_fd_write",
+            "sg_fd_close",
+            "sg_peer_ip",
+            "sg_input_status",
+            "sg_input_open_capture",
+            "sg_input_grab",
+            "sg_input_poll",
+            "sg_input_close_capture",
+            "sg_input_open_virtual",
+            "sg_input_emit",
+            "sg_input_close_virtual",
+            "sg_input_warp",
+        ]
+        linux: Link {
+            c_sources: ["native/sg_native.c", "native/sg_input.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["ssl", "crypto"]
+        }
+    }
+}

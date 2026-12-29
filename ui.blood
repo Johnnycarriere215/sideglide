@@ -1,0 +1,533 @@
+/// Sideglide desktop app: Overview, Layout (drag arrangement), Devices and Settings.
+/// Talks to the background daemon over the local control socket.
+namespace sideglide.ui
+
+enum Msg {
+    Tab(u64)
+    Refresh
+    StartDaemon
+    PairStart
+    PairCancel
+    PairJoin
+    Connect(u64)
+    Disconnect
+    Forget(u64)
+    Select(u64)
+    Toggle(u64)
+    Theme(u64)
+    Timeout(f32)
+    Wobble(f32)
+    Drag { phase: u8, dx: f32, dy: f32, scale: f32 }
+    NameChange { event: ui.FieldChange }
+    Rename
+    HostChange { event: ui.FieldChange }
+    CodeChange { event: ui.FieldChange }
+    ManualNameChange { event: ui.FieldChange }
+    ManualHostChange { event: ui.FieldChange }
+    ManualAdd
+    ClearBanner
+}
+
+struct UiState {
+    st: sideglide.control.StatusInfo = sideglide.control.StatusInfo {}
+    cfg: sideglide.core.Config = sideglide.core.Config {}
+    tab: u64 = 0u64
+    banner: str = ""
+    daemon: bool = false
+    selected: u64 = 0u64
+    drag_on: bool = false
+    drag_idx: u64 = 0u64
+    drag_ox: i64 = 0i64
+    drag_oy: i64 = 0i64
+    drag_scale: f32 = 0.15
+    name_field: ui.TextField = ui.TextField {}
+    host_field: ui.TextField = ui.TextField { value: "127.0.0.1" }
+    code_field: ui.TextField = ui.TextField {}
+    man_name: ui.TextField = ui.TextField {}
+    man_host: ui.TextField = ui.TextField {}
+}
+
+fn load_initial() -> UiState needs { std.sys.Env, std.sys.Fs, sideglide.native.Sys } {
+    let s = UiState {}
+    s.cfg = sideglide.core.load_config()
+    s.name_field = ui.TextField { value: s.cfg.device_name.clone() }
+    if sideglide.control.status() is .Some(st) {
+        s.st = st
+        s.daemon = true
+    }
+    s
+}
+
+fn refresh(mut s: UiState) needs { std.sys.Env, sideglide.native.Sys } {
+    if sideglide.control.status() is .Some(st) {
+        s.st = st
+        s.daemon = true
+    } else {
+        s.daemon = false
+    }
+}
+
+fn call(mut s: UiState, req: sideglide.control.Req) needs { std.sys.Env, sideglide.native.Sys } {
+    let r = sideglide.control.request(req, 15000)
+    if r is .None {
+        s.banner = "The Sideglide daemon is not running.".clone()
+        s.daemon = false
+        return
+    }
+    let resp = r ?? sideglide.control.Resp {}
+    if resp.ok {
+        if resp.code.len() > 0u64 {
+            s.banner = "Pairing code: ${resp.code}  (one use, expires in ${resp.status.pairing_remaining_s} s)".clone()
+        } else {
+            s.banner = ""
+        }
+        s.daemon = true
+    } else {
+        s.banner = resp.error.clone()
+    }
+    refresh(mut s)
+}
+
+fn text_of_field(f: ui.TextField) -> str {
+    ui.TextField.selected(f)
+}
+
+// ---------- shared widgets ----------
+
+fn section_title(mut v: ui.View<Msg>, key: str, title: str, theme: ui.Theme) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
+    v.text(key, title, st)
+}
+
+fn muted(mut v: ui.View<Msg>, key: str, text: str, theme: ui.Theme) -> ui.StyleId {
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+    v.text(key, text, st)
+    st
+}
+
+// ---------- tabs ----------
+
+fn draw_overview(s: UiState, mut v: ui.View<Msg>) {
+    let theme = if s.cfg.theme == "light" { ui.Theme.light() } else { ui.Theme.dark() }
+    let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
+    ui.kit.card(mut v, "this", 18.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "this_t", "This computer", theme)
+        let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+        if !s.daemon {
+            v.text("offline", "The background service is not running. Start it to pair and connect.", st)
+            v.row("start_row", ui.Box { gap: 8.0 }) { mut v =>
+                ui.kit.button(mut v, "start_daemon", "Start service", ui.kit.ButtonStyle { kind: .Primary, radius: 8.0 }, kt, Msg.StartDaemon)
+                ui.kit.button(mut v, "refresh0", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.Refresh)
+            }
+        } else {
+            v.text("name", "${s.st.device_name}  -  ${s.st.device_id}", st)
+            v.text("addr", "Listening on port ${s.st.port}   Screen ${s.st.width} x ${s.st.height}", st)
+            v.text("fp", "Certificate fingerprint: ${s.st.cert_fp}", st)
+            let session = if s.st.session_peer.len() > 0u64 { "${s.st.session_state} with ${s.st.session_peer}" } else { "no active connection".clone() }
+            v.text("session", "Connection: ${session}", st)
+            let inp = if s.st.input_capture && s.st.input_virtual { "Input forwarding is ready.".clone() } else { s.st.capture_error.clone() }
+            if inp.len() > 0u64 {
+                v.text("input_note", "Input: ${inp}", st)
+            }
+            if s.st.pairing_active {
+                v.row("pair_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    let code_st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_BOLD), color: .Some(theme.accent) })
+                    v.text("pair_code", s.st.pairing_code.clone(), code_st)
+                    v.text("pair_left", "${s.st.pairing_remaining_s} s left, single use", st)
+                    ui.kit.button(mut v, "pair_cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost, radius: 8.0 }, kt, Msg.PairCancel)
+                }
+            } else {
+                v.row("pair_actions", ui.Box { gap: 8.0 }) { mut v =>
+                    ui.kit.button(mut v, "pair_start", "Create pairing code", ui.kit.ButtonStyle { kind: .Primary, radius: 8.0 }, kt, Msg.PairStart)
+                    ui.kit.button(mut v, "refresh1", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.Refresh)
+                }
+            }
+        }
+    }
+    section_title(mut v, "stats_t", "Performance", theme)
+    v.row("stats", ui.Box { gap: 10.0, h: .Hug }) { mut v =>
+        let cards: [str; 4] = ["Latency", "Events sent / received", "Data sent / received", "Handshakes"]
+        let vals: [str; 4] = [
+            "${s.st.rtt_ms} ms",
+            "${s.st.events_sent} / ${s.st.events_recv}",
+            "${s.st.bytes_sent / 1024u64} KB / ${s.st.bytes_recv / 1024u64} KB",
+            "${s.st.reconnects}",
+        ]
+        for i in 0..4u64 {
+            v.col("stat_${i}", ui.Box { w: .Fill, min_w: 120.0, gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.all(12.0), radius: 10.0, bg: .Some(theme.surface), border_w: 1.0, border: .Some(theme.border) }) }) { mut v =>
+                let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+                v.text("label", cards[i], st)
+                let vs = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
+                v.text("value", vals[i], vs)
+            }
+        }
+    }
+}
+
+fn draw_layout(s: UiState, mut v: ui.View<Msg>) {
+    let theme = if s.cfg.theme == "light" { ui.Theme.light() } else { ui.Theme.dark() }
+    let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
+    section_title(mut v, "layout_t", "Computer layout", theme)
+    let _ = muted(mut v, "layout_hint", "Select a computer below, then drag its screen on the map to place it. Screens that touch share an edge.", theme)
+    // Screen extents in virtual desktop pixels.
+    let max_x: i64 = s.cfg.width
+    let max_y: i64 = s.cfg.height
+    let maxx = max_x
+    let maxy = max_y
+    for i in 0..s.st.peers.len() {
+        let p = s.st.peers[i]
+        let ex = p.x + p.width
+        let ey = p.y + p.height
+        if ex > maxx { maxx = ex }
+        if ey > maxy { maxy = ey }
+    }
+    let span_x = maxx
+    let span_y = maxy
+    if span_x < 1i64 { span_x = 1i64 }
+    if span_y < 1i64 { span_y = 1i64 }
+    let sx = 640.0 / span_x.to_f32()
+    let sy = 285.0 / span_y.to_f32()
+    let scale = std.num.min<f32>(std.num.min<f32>(sx, sy), 0.22)
+    let ox: f32 = 10.0
+    let oy: f32 = 8.0
+    v.canvas("map", ui.Size { w: 660.0, h: 300.0 }) { mut c, _ =>
+        let bg = if s.cfg.theme == "light" { ui.Color.srgb(232u8, 235u8, 240u8, 1.0) } else { ui.Color.srgb(22u8, 24u8, 29u8, 1.0) }
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(660.0, 0.0), ui.canvas.Pt.new(0.0, 300.0), bg, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(660.0, 0.0), ui.canvas.Pt.new(660.0, 300.0), ui.canvas.Pt.new(0.0, 300.0), bg, 0u32)
+        // This computer's own screen.
+        let self_w = s.cfg.width.to_f32() * scale
+        let self_h = s.cfg.height.to_f32() * scale
+        let self_col = if s.cfg.theme == "light" { ui.Color.srgb(150u8, 170u8, 200u8, 1.0) } else { ui.Color.srgb(70u8, 82u8, 100u8, 1.0) }
+        draw_rect(mut c, ox, oy, self_w, self_h, self_col)
+        for i in 0..s.st.peers.len() {
+            let p = s.st.peers[i]
+            let rx = ox + p.x.to_f32() * scale
+            let ry = oy + p.y.to_f32() * scale
+            let rw = p.width.to_f32() * scale
+            let rh = p.height.to_f32() * scale
+            let sel = i == s.selected
+            let col = if sel { ui.Color.srgb(232u8, 184u8, 64u8, 1.0) } else if p.connected { ui.Color.srgb(90u8, 200u8, 140u8, 1.0) } else { ui.Color.srgb(120u8, 160u8, 240u8, 1.0) }
+            draw_rect(mut c, rx, ry, rw, rh, col)
+        }
+    }
+    let drag_scale = scale
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        let phase: u8 = match ev.kind {
+            .Start => 0u8,
+            .Move => 1u8,
+            .End => 2u8,
+            .Cancel => 3u8,
+        }
+        .Some(Msg.Drag { phase: phase, dx: ev.dx, dy: ev.dy, scale: drag_scale })
+    })
+    // Legend / selection list.
+    v.row("legend", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
+        let chip = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+        v.text("own", "Gray: this computer (${s.cfg.width} x ${s.cfg.height})", chip)
+    }
+    if s.st.peers.len() == 0u64 {
+        let _ = muted(mut v, "no_peers", "No paired computers yet. Pair one on the Devices tab.", theme)
+        return
+    }
+    for i in 0..s.st.peers.len() {
+        let p = s.st.peers[i]
+        let label = "${p.name}  -  ${p.width} x ${p.height}  at (${p.x}, ${p.y})"
+        v.row("dev_${i}", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+            let is_sel = i == s.selected
+            ui.kit.button(mut v, "pick_${i}", if is_sel { "Selected" } else { "Select" }, ui.kit.ButtonStyle { kind: if is_sel { .Primary } else { .Secondary }, size: .Sm, radius: 6.0 }, kt, Msg.Select(i))
+            let _ = muted(mut v, "dev_label_${i}", label, theme)
+        }
+    }
+}
+
+fn draw_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, col: ui.Color) {
+    c.tri_solid(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + w, y), ui.canvas.Pt.new(x, y + h), col, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(x + w, y), ui.canvas.Pt.new(x + w, y + h), ui.canvas.Pt.new(x, y + h), col, 0u32)
+}
+
+fn draw_devices(s: UiState, mut v: ui.View<Msg>) {
+    let theme = if s.cfg.theme == "light" { ui.Theme.light() } else { ui.Theme.dark() }
+    let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
+    section_title(mut v, "devices_t", "Paired computers", theme)
+    if s.st.peers.len() == 0u64 {
+        let _ = muted(mut v, "dev_none", "No computers are paired yet.", theme)
+    }
+    for i in 0..s.st.peers.len() {
+        let p = s.st.peers[i]
+        ui.kit.card(mut v, "peer_${i}", 14.0, 6.0, 10.0, kt) { mut v =>
+            v.row("head_${i}", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let ns = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
+                v.text("name", p.name.clone(), ns)
+                let chip = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if p.connected { ui.Color.srgb(90u8, 200u8, 140u8, 1.0) } else { theme.muted }) })
+                v.text("state", if p.connected { "connected".clone() } else { "offline".clone() }, chip)
+                v.space()
+                if p.connected {
+                    ui.kit.button(mut v, "disc_${i}", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }, kt, Msg.Disconnect)
+                } else {
+                    ui.kit.button(mut v, "conn_${i}", "Connect", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }, kt, Msg.Connect(i))
+                }
+                ui.kit.button(mut v, "forget_${i}", "Forget", ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 6.0 }, kt, Msg.Forget(i))
+            }
+            let sub = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+            v.text("info", "${p.id}  -  ${p.address}:${p.port}  -  fingerprint ${p.fp}", sub)
+        }
+    }
+    ui.kit.card(mut v, "pairbox", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "join_t", "Pair with another computer", theme)
+        let _ = muted(mut v, "join_hint", "On the other computer press Create pairing code. Then type its address and the code here.", theme)
+        ui.kit.field(mut v, "join_host", "Address (IP)", s.host_field, kt, |move c| Msg.HostChange { event: move c })
+        ui.kit.field(mut v, "join_code", "Pairing code", s.code_field, kt, |move c| Msg.CodeChange { event: move c })
+        ui.kit.button(mut v, "join_btn", "Pair", ui.kit.ButtonStyle { kind: .Primary, radius: 8.0 }, kt, Msg.PairJoin)
+    }
+    ui.kit.card(mut v, "renamebox", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "rename_t", "This computer", theme)
+        ui.kit.field(mut v, "rename_field", "Computer name", s.name_field, kt, |move c| Msg.NameChange { event: move c })
+        ui.kit.button(mut v, "rename_btn", "Save name", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.Rename)
+    }
+}
+
+fn toggle_labels() -> [[str; 3]; 9] {
+    [
+        ["auto_connect", "Connect automatically", "Open a session when the pointer crosses to a connected screen."],
+        ["autostart", "Start at login", "Start the background service when you sign in."],
+        ["keyboard", "Keyboard forwarding", "Send key presses and releases to the active computer."],
+        ["scroll", "Scroll forwarding", "Send wheel and horizontal scroll events."],
+        ["clipboard", "Clipboard sync (future)", "Not active in this build. The setting is stored for a later release."],
+        ["notifications", "Notifications", "Show a desktop notice on connection changes."],
+        ["edge_lock", "Hold cursor at edges", "Keep the pointer on this screen when no paired screen touches that edge."],
+        ["align_edges", "Edge alignment", "Keep touching screens aligned on a shared grid."],
+        ["discovery", "LAN discovery", "Announce on the local network so computers find each other."],
+    ]
+}
+
+fn toggle_value(c: sideglide.core.Config, i: u64) -> bool {
+    if i == 0u64 { return c.auto_connect }
+    if i == 1u64 { return c.autostart }
+    if i == 2u64 { return c.keyboard }
+    if i == 3u64 { return c.scroll }
+    if i == 4u64 { return c.clipboard }
+    if i == 5u64 { return c.notifications }
+    if i == 6u64 { return c.edge_lock }
+    if i == 7u64 { return c.align_edges }
+    c.discovery
+}
+
+fn draw_settings(s: UiState, mut v: ui.View<Msg>) {
+    let theme = if s.cfg.theme == "light" { ui.Theme.light() } else { ui.Theme.dark() }
+    let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
+    section_title(mut v, "set_t", "Settings", theme)
+    ui.kit.card(mut v, "toggles", 16.0, 8.0, 12.0, kt) { mut v =>
+        let labels = toggle_labels()
+        for i in 0..9u64 {
+            let on = toggle_value(s.cfg.clone(), i)
+            v.col("row_${i}", ui.Box { gap: 2.0 }, |mut v| {
+                let d = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+                v.text("d", labels[i][2].clone(), d)
+                ui.kit.switch(mut v, "sw_${i}", labels[i][1].clone(), on, Msg.Toggle(i), kt)
+            })
+            ui.kit.divider_h(mut v, "div_${i}", kt)
+        }
+    }
+    ui.kit.card(mut v, "appearance", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "app_t", "Appearance", theme)
+        ui.kit.segments(mut v, "theme", ["Dark", "Light"], if s.cfg.theme == "light" { 1u64 } else { 0u64 }, 180.0, kt, |i| Msg.Theme(i))
+    }
+    ui.kit.card(mut v, "tuning", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "tune_t", "Connection and input", theme)
+        ui.kit.slider(mut v, "timeout", "Connection timeout (${s.cfg.connection_timeout_ms} ms)", s.cfg.connection_timeout_ms.to_f32(), ui.kit.SliderSpec { min: 500.0, max: 10000.0, step: 500.0 }, kt, |val| Msg.Timeout(val))
+        ui.kit.slider(mut v, "wobble", "Edge sensitivity (${s.cfg.edge_wobble} px)", s.cfg.edge_wobble.to_f32(), ui.kit.SliderSpec { min: 0.0, max: 20.0, step: 1.0 }, kt, |val| Msg.Wobble(val))
+        let _ = muted(mut v, "manual_hint", "Manual IP fallback: add a computer by address, then pair it with a code from Devices.", theme)
+        ui.kit.field(mut v, "man_name", "Computer name", s.man_name, kt, |move c| Msg.ManualNameChange { event: move c })
+        ui.kit.field(mut v, "man_host", "IP address", s.man_host, kt, |move c| Msg.ManualHostChange { event: move c })
+        ui.kit.button(mut v, "man_add", "Add computer by IP", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.ManualAdd)
+    }
+}
+
+fn draw(s: UiState, mut v: ui.View<Msg>) {
+    let theme = if s.cfg.theme == "light" { ui.Theme.light() } else { ui.Theme.dark() }
+    let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
+    let root = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("head", ui.Box { gap: 10.0, align: .Center, h: .Hug }) { mut v =>
+            let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
+            v.text("title", "Sideglide", title)
+            let sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+            v.text("sub", "One keyboard and mouse across your computers", sub)
+            v.space()
+            let dot = if s.daemon { "Service running".clone() } else { "Service stopped".clone() }
+            let dst = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if s.daemon { theme.accent } else { theme.muted }) })
+            v.text("svc", dot, dst)
+        }
+        ui.kit.tabs(mut v, "tabs", ["Overview", "Layout", "Devices", "Settings"], s.tab, .Underline, kt, |i| Msg.Tab(i))
+        if s.banner.len() > 0u64 {
+            let bs = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: 8.0, bg: .Some(theme.surface), border_w: 1.0, border: .Some(theme.accent), color: .Some(theme.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+            v.button_styled("banner", s.banner.clone(), bs, Msg.ClearBanner)
+        }
+        v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+            if s.tab == 0u64 {
+                draw_overview(s, mut v)
+            } else if s.tab == 1u64 {
+                draw_layout(s, mut v)
+            } else if s.tab == 2u64 {
+                draw_devices(s, mut v)
+            } else {
+                draw_settings(s, mut v)
+            }
+        })
+    }
+}
+
+fn toggle_key(i: u64) -> str {
+    if i == 0u64 { return "auto_connect" }
+    if i == 1u64 { return "autostart" }
+    if i == 2u64 { return "keyboard" }
+    if i == 3u64 { return "scroll" }
+    if i == 4u64 { return "clipboard" }
+    if i == 5u64 { return "notifications" }
+    if i == 6u64 { return "edge_lock" }
+    if i == 7u64 { return "align_edges" }
+    "discovery"
+}
+
+fn field_text(f: ui.TextField) -> str {
+    ui.TextField.selected(f)
+}
+
+fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Env, std.sys.Fs, sideglide.native.Sys, std.sys.Process } {
+    match msg {
+        .Tab(i) => { s.tab = i }
+        .ClearBanner => { s.banner = "" }
+        .Refresh => {
+            refresh(mut s)
+            s.cfg = sideglide.core.load_config()
+        }
+        .StartDaemon => {
+            let _ = try { std.sys.Process.run(std.sys.command("sh -c \"sideglide-daemon >/dev/null 2>&1 &\""))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            s.banner = "Starting the background service...".clone()
+            refresh(mut s)
+        }
+        .PairStart => {
+            call(mut s, sideglide.control.Req { cmd: "pair_start" })
+        }
+        .PairCancel => {
+            call(mut s, sideglide.control.Req { cmd: "pair_cancel" })
+        }
+        .PairJoin => {
+            let host = field_text(s.host_field)
+            let code = field_text(s.code_field)
+            if host.trim().len() == 0u64 || code.trim().len() == 0u64 {
+                s.banner = "Enter the other computer's address and pairing code.".clone()
+            } else {
+                call(mut s, sideglide.control.Req { cmd: "pair_join", host: host.trim().clone(), code: code.trim().clone() })
+            }
+        }
+        .Connect(i) => {
+            if i < s.st.peers.len() {
+                let id = s.st.peers[i].id.clone()
+                call(mut s, sideglide.control.Req { cmd: "connect", id: id })
+            }
+        }
+        .Disconnect => {
+            call(mut s, sideglide.control.Req { cmd: "disconnect" })
+        }
+        .Forget(i) => {
+            if i < s.st.peers.len() {
+                let id = s.st.peers[i].id.clone()
+                call(mut s, sideglide.control.Req { cmd: "forget", id: id })
+                s.selected = 0u64
+            }
+        }
+        .Select(i) => {
+            if i < s.st.peers.len() {
+                s.selected = i
+            }
+        }
+        .Toggle(i) => {
+            if i < 9u64 {
+                if i == 4u64 {
+                    s.banner = "Clipboard sync is not available in this build.".clone()
+                } else {
+                    let cur = toggle_value(s.cfg.clone(), i)
+                    call(mut s, sideglide.control.Req { cmd: "set_setting", key: toggle_key(i).clone(), value: !cur })
+                    s.cfg = sideglide.core.load_config()
+                    if i == 1u64 {
+                        // Mirror autostart to the user systemd unit when available.
+                        let verb = if !cur { "enable" } else { "disable" }
+                        let _ = try { std.sys.Process.run(std.sys.command("systemctl --user ${verb} sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+                    }
+                }
+            }
+        }
+        .Theme(i) => {
+            let name = if i == 1u64 { "light" } else { "dark" }
+            call(mut s, sideglide.control.Req { cmd: "set_value", key: "theme", name: name.clone() })
+            s.cfg.theme = name
+        }
+        .Timeout(val) => {
+            let v = std.num.clamp(val.to_i64(), 500i64, 10000i64)
+            v = (v / 500i64) * 500i64
+            call(mut s, sideglide.control.Req { cmd: "set_value", key: "connection_timeout_ms", x: v })
+        }
+        .Wobble(val) => {
+            let w = std.num.clamp(val.to_i64(), 0i64, 20i64)
+            call(mut s, sideglide.control.Req { cmd: "set_value", key: "edge_wobble", x: w })
+        }
+        .Drag { phase, dx, dy, scale } => {
+            if phase == 0u8 || phase == 3u8 {
+                s.drag_on = phase == 0u8 && s.selected < s.st.peers.len()
+                if s.drag_on {
+                    s.drag_idx = s.selected
+                    s.drag_ox = s.st.peers[s.drag_idx].x
+                    s.drag_oy = s.st.peers[s.drag_idx].y
+                    s.drag_scale = if scale > 0.01 { scale } else { 0.15 }
+                }
+            } else if s.drag_on && s.drag_idx < s.st.peers.len() {
+                let nx = s.drag_ox + (dx / s.drag_scale).to_i64()
+                let ny = s.drag_oy + (dy / s.drag_scale).to_i64()
+                let snapped_x = ((nx + 10i64) / 20i64) * 20i64
+                let snapped_y = ((ny + 10i64) / 20i64) * 20i64
+                s.st.peers[s.drag_idx].x = snapped_x
+                s.st.peers[s.drag_idx].y = snapped_y
+                if phase == 2u8 {
+                    s.drag_on = false
+                    let id = s.st.peers[s.drag_idx].id.clone()
+                    let w = s.st.peers[s.drag_idx].width
+                    let h = s.st.peers[s.drag_idx].height
+                    call(mut s, sideglide.control.Req { cmd: "move_device", id: id, x: snapped_x, y: snapped_y, width: w, height: h })
+                }
+            }
+        }
+        .NameChange { event } => {
+            let _ = s.name_field.apply_change(event)
+            s.cfg.device_name = field_text(s.name_field).trim().clone()
+        }
+        .Rename => {
+            let name = field_text(s.name_field).trim().clone()
+            if name.len() == 0u64 {
+                s.banner = "Choose a name with 1 to 64 characters.".clone()
+            } else {
+                call(mut s, sideglide.control.Req { cmd: "rename", name: name.clone() })
+            }
+        }
+        .HostChange { event } => { let _ = s.host_field.apply_change(event) }
+        .CodeChange { event } => { let _ = s.code_field.apply_change(event) }
+        .ManualNameChange { event } => { let _ = s.man_name.apply_change(event) }
+        .ManualHostChange { event } => { let _ = s.man_host.apply_change(event) }
+        .ManualAdd => {
+            let name = field_text(s.man_name).trim().clone()
+            let host = field_text(s.man_host).trim().clone()
+            if name.len() == 0u64 || host.len() == 0u64 {
+                s.banner = "Enter a name and an IP address.".clone()
+            } else {
+                call(mut s, sideglide.control.Req { cmd: "set_value", key: "manual_device", name: name, host: host })
+            }
+        }
+    }
+    cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, sideglide.native.Sys } {
+        ui.run("Sideglide", 980.0, 720.0, load_initial(), draw, on)
+    }
+}

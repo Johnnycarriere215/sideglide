@@ -1,0 +1,9 @@
+# Allow the active local seat user to use Sideglide input forwarding without root.
+# Install: sudo cp 70-sideglide.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+#
+# /dev/uinput: create a virtual pointer/keyboard for input from other computers.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+#
+# /dev/input/event*: read local mouse/keyboard events for forwarding.
+# TAG+="uaccess" gives the logged-in seat user access; this is narrower than the input group.
+SUBSYSTEM=="input", KERNEL=="event*", TAG+="uaccess"

@@ -1,0 +1,15 @@
+[Unit]
+Description=Sideglide keyboard and mouse sharing daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/sideglide/sideglide-daemon
+Restart=on-failure
+RestartSec=2
+# The daemon keeps working without input devices; it only needs your own config.
+Environment=XDG_RUNTIME_DIR=%t
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,164 @@
+namespace sideglide.core
+
+test "pairing code encodes to four groups and normalizes" {
+    let raw: [u8] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8]
+    let code = encode_pairing(raw)
+    assert code.len() == 19u64
+    assert code.byte(4u64) == 45u8
+    assert normalize_code("  abcd-efgh ") == normalize_code("ABCDEFGH")
+    assert normalize_code("O0I1L") == "00111"
+}
+
+test "pairing offer expires, is single use and stops after five bad tries" {
+    let o = new_offer("ABCD-EFGH-JKMN-PQRS", 1000u64)
+    assert offer_active(o, 2000u64)
+    assert !verify_offer(mut o, "XXXX-XXXX-XXXX-XXXX", 2000u64)
+    assert o.attempts == 1u64
+    assert verify_offer(mut o, "abcd efgh jkmn pqrs", 3000u64)
+    assert o.used
+    assert !verify_offer(mut o, "ABCD-EFGH-JKMN-PQRS", 3000u64)
+    let o2 = new_offer("ABCD-EFGH-JKMN-PQRS", 0u64)
+    assert !verify_offer(mut o2, "ABCD-EFGH-JKMN-PQRS", PAIRING_TTL_MS + 1u64)
+    let o3 = new_offer("ABCD-EFGH-JKMN-PQRS", 0u64)
+    for _ in 0..5u64 {
+        assert !verify_offer(mut o3, "0000-0000-0000-0000", 10u64)
+    }
+    assert !verify_offer(mut o3, "ABCD-EFGH-JKMN-PQRS", 10u64)
+    assert offer_remaining_s(new_offer("A", 0u64), 1000u64) == 119u64
+}
+
+test "frame header round trip and rejects bad magic or oversized payload" {
+    let h = frame_header(FRAME_EVENTS, 21u64)
+    let parsed = parse_header(h) ?? FrameHeader { kind: 0u8, len: 0u64 }
+    assert parsed.kind == FRAME_EVENTS
+    assert parsed.len == 21u64
+    let f = build_frame(FRAME_PING, [1u8, 2u8, 3u8])
+    assert f.len() == 11u64
+    assert f[8] == 1u8
+    let bad = h
+    bad[0] = 0u8
+    assert parse_header(bad) is .None
+    assert parse_header(frame_header(1u8, MAX_PAYLOAD + 1u64)) is .None
+}
+
+test "event encode decode and batch round trip" {
+    let a = WireEvent { etype: EV_POINTER, code: AXIS_Y, value: -12i32 }
+    let b = encode_event(a)
+    let back = decode_event(b) ?? WireEvent { etype: 0u8, code: 0u16, value: 0i32 }
+    assert back == a
+    let batch: [WireEvent] = [
+        a,
+        WireEvent { etype: EV_BUTTON, code: 272u16, value: 1i32 },
+        WireEvent { etype: EV_KEY, code: 30u16, value: 1i32 },
+    ]
+    let wire = encode_events(batch)
+    assert wire.len() == 21u64
+    let out = decode_events(wire)
+    assert out.len() == 3u64
+    assert out[1].code == 272u16
+    assert out[2].etype == EV_KEY
+}
+
+test "input state tracks holds and releases everything once" {
+    let s = InputState {}
+    assert button_down(mut s, 272u16)
+    assert !button_down(mut s, 272u16)
+    assert key_down(mut s, 42u16)
+    assert key_down(mut s, 29u16)
+    assert !key_down(mut s, 29u16)
+    assert button_is_down(s, 272u16)
+    assert key_is_down(s, 42u16)
+    let _ = apply_event(mut s, WireEvent { etype: EV_BUTTON, code: 273u16, value: 1i32 })
+    let out = release_all(mut s)
+    assert out.len() == 4u64
+    assert s.buttons.len() == 0u64
+    assert s.keys.len() == 0u64
+    assert release_all(mut s).len() == 0u64
+}
+
+test "layout finds right neighbor with scaled y and no transfer without neighbor" {
+    let screens: [PlacedScreen] = [
+        PlacedScreen { id: "a", rect: Rect { x: 0i64, y: 0i64, w: 1920i64, h: 1080i64 } },
+        PlacedScreen { id: "b", rect: Rect { x: 1920i64, y: 0i64, w: 2560i64, h: 1440i64 } },
+    ]
+    let t = find_transfer(screens, "a", 1920i64, 540i64) ?? Transfer { device_id: "", edge: .Left, x: 0i64, y: 0i64 }
+    assert t.device_id == "b"
+    assert t.edge == Edge.Right
+    assert t.x == 0i64
+    assert t.y == 720i64
+    // b has no neighbor to its left edge's other side; crossing left returns to a
+    let back = find_transfer(screens, "b", -1i64, 720i64) ?? Transfer { device_id: "", edge: .Left, x: 0i64, y: 0i64 }
+    assert back.device_id == "a"
+    assert back.edge == Edge.Left
+    assert back.x == 1919i64
+    assert back.y == 540i64
+    // no screen above a
+    assert find_transfer(screens, "a", 100i64, -1i64) is .None
+    assert find_transfer(screens, "b", 3000i64, 100i64) is .None
+}
+
+test "layout ignores neighbors that do not cover the crossing coordinate" {
+    let screens: [PlacedScreen] = [
+        PlacedScreen { id: "a", rect: Rect { x: 0i64, y: 0i64, w: 1000i64, h: 1000i64 } },
+        PlacedScreen { id: "b", rect: Rect { x: 1000i64, y: 600i64, w: 800i64, h: 600i64 } },
+    ]
+    // crossing at y=100 is above b's span, so the cursor stays on a
+    assert find_transfer(screens, "a", 1000i64, 100i64) is .None
+    let t = find_transfer(screens, "a", 1000i64, 700i64) ?? Transfer { device_id: "", edge: .Left, x: 0i64, y: 0i64 }
+    assert t.device_id == "b"
+    assert t.y == 420i64
+}
+
+test "layout handles top and bottom crossing" {
+    let screens: [PlacedScreen] = [
+        PlacedScreen { id: "top", rect: Rect { x: 0i64, y: 0i64, w: 1000i64, h: 500i64 } },
+        PlacedScreen { id: "bot", rect: Rect { x: 0i64, y: 500i64, w: 2000i64, h: 1000i64 } },
+    ]
+    let t = find_transfer(screens, "top", 500i64, 500i64) ?? Transfer { device_id: "", edge: .Left, x: 0i64, y: 0i64 }
+    assert t.device_id == "bot"
+    assert t.edge == Edge.Bottom
+    assert t.x == 1000i64
+    assert t.y == 0i64
+    let u = find_transfer(screens, "bot", 1000i64, -1i64) ?? Transfer { device_id: "", edge: .Left, x: 0i64, y: 0i64 }
+    assert u.device_id == "top"
+    assert u.edge == Edge.Top
+    assert u.x == 500i64
+    assert u.y == 499i64
+}
+
+test "config devices upsert, remove and rect" {
+    let c = Config { device_id: "self", device_name: "Desk" }
+    upsert_device(mut c, Device { id: "b", name: "Laptop", x: 1920i64, y: 0i64, width: 1280i64, height: 800i64 })
+    upsert_device(mut c, Device { id: "b", name: "Laptop 2" })
+    assert c.devices.len() == 1u64
+    assert (find_device(c, "b") ?? Device {}).name == "Laptop 2"
+    assert find_device(c, "missing") is .None
+    assert placed(c).len() == 1u64
+    assert remove_device(mut c, "b")
+    assert !remove_device(mut c, "b")
+    assert valid_device_name("Office PC")
+    assert !valid_device_name("   ")
+}
+
+test "enabled screens clamp point and config json round trips" {
+    let (x, y) = clamp_point(Rect { x: 0i64, y: 0i64, w: 100i64, h: 50i64 }, 200i64, -5i64)
+    assert x == 99i64
+    assert y == 0i64
+    let c = Config {
+        device_id: "abc123"
+        device_name: "Studio"
+        port: 47820u64
+        keyboard: false
+        devices: [
+            Device { id: "d1", name: "Laptop", address: "192.168.1.20", key_hex: "00ff", x: 1920i64, width: 1280i64 },
+        ]
+    }
+    let js = std.json.encode(c)
+    let back = std.json.decode<Config>(js) ?? Config {}
+    assert back.device_id == "abc123"
+    assert back.keyboard == false
+    assert back.scroll == true
+    assert back.devices.len() == 1u64
+    assert back.devices[0].name == "Laptop"
+    assert back.devices[0].width == 1280i64
+}

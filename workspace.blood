@@ -1,0 +1,3 @@
+Workspace {
+    members: [".", "vendor/abi", "vendor/color", "vendor/gpu", "vendor/motion", "vendor/ui", "vendor/ui/tokens", "vendor/ui/render_plan", "vendor/ui/handoff", "vendor/ui/doc", "vendor/ui/authority"]
+}

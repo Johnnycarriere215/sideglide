@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#171a21"/>
+      <stop offset="1" stop-color="#0d0f14"/>
+    </linearGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4fc3a1"/>
+      <stop offset="1" stop-color="#2b8f7a"/>
+    </linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0b64a"/>
+      <stop offset="1" stop-color="#d98a2b"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="none" stroke="#2a303c" stroke-width="3"/>
+  <!-- left screen -->
+  <rect x="38" y="62" width="104" height="76" rx="10" fill="none" stroke="url(#a)" stroke-width="8"/>
+  <rect x="76" y="150" width="28" height="8" rx="4" fill="#4fc3a1"/>
+  <rect x="64" y="162" width="52" height="7" rx="3.5" fill="#2b8f7a"/>
+  <!-- right screen -->
+  <rect x="118" y="102" width="100" height="74" rx="10" fill="none" stroke="url(#b)" stroke-width="8"/>
+  <rect x="154" y="188" width="28" height="8" rx="4" fill="#f0b64a"/>
+  <rect x="142" y="200" width="52" height="7" rx="3.5" fill="#d98a2b"/>
+  <!-- glide arrow crossing the seam -->
+  <path d="M96 128 L158 128" stroke="#f4f6fa" stroke-width="8" stroke-linecap="round"/>
+  <path d="M146 112 L164 128 L146 144" fill="none" stroke="#f4f6fa" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- cursor -->
+  <path d="M118 146 L118 184 L128 175 L135 191 L144 187 L137 171 L150 170 Z" fill="#f4f6fa" stroke="#0d0f14" stroke-width="4" stroke-linejoin="round"/>
+</svg>

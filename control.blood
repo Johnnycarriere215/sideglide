@@ -1,0 +1,129 @@
+/// Control protocol types and client used by the UI and the `sideglide-ctl` tool.
+/// The daemon serves newline-delimited JSON on `$XDG_RUNTIME_DIR/sideglide/control.sock`.
+namespace sideglide.control
+
+@derive(std.Json, std.Eq, Show)
+pub struct Req {
+    pub cmd: str = ""
+    pub id: str = ""
+    pub host: str = ""
+    pub code: str = ""
+    pub name: str = ""
+    pub key: str = ""
+    pub value: bool = false
+    pub x: i64 = 0i64
+    pub y: i64 = 0i64
+    pub width: i64 = 0i64
+    pub height: i64 = 0i64
+    pub port: u64 = 0u64
+}
+
+@derive(std.Json, std.Eq, Show)
+pub struct PeerInfo {
+    pub id: str = ""
+    pub name: str = ""
+    pub address: str = ""
+    pub port: u64 = 47820u64
+    pub fp: str = ""
+    pub connected: bool = false
+    pub pairing: bool = false
+    pub x: i64 = 0i64
+    pub y: i64 = 0i64
+    pub width: i64 = 1920i64
+    pub height: i64 = 1080i64
+    pub last_seen_ms: u64 = 0u64
+}
+
+@derive(std.Json, std.Eq, Show)
+pub struct StatusInfo {
+    pub device_id: str = ""
+    pub device_name: str = ""
+    pub cert_fp: str = ""
+    pub port: u64 = 47820u64
+    pub width: i64 = 1920i64
+    pub height: i64 = 1080i64
+    pub input_capture: bool = false
+    pub input_virtual: bool = false
+    pub capture_error: str = ""
+    pub cursor_remote: str = ""
+    pub session_peer: str = ""
+    pub session_state: str = ""
+    pub pairing_active: bool = false
+    pub pairing_code: str = ""
+    pub pairing_remaining_s: u64 = 0u64
+    pub discovery: bool = true
+    pub rtt_ms: u64 = 0u64
+    pub events_sent: u64 = 0u64
+    pub events_recv: u64 = 0u64
+    pub bytes_sent: u64 = 0u64
+    pub bytes_recv: u64 = 0u64
+    pub reconnects: u64 = 0u64
+    pub peers: Vec<PeerInfo> = []
+}
+
+@derive(std.Json, std.Eq, Show)
+pub struct Resp {
+    pub ok: bool = false
+    pub error: str = ""
+    pub code: str = ""
+    pub expires_ms: u64 = 0u64
+    pub status: StatusInfo = StatusInfo {}
+}
+
+pub fn control_path() -> str needs { std.sys.Env } {
+    std.path.join(sideglide.core.runtime_dir(), "control.sock")
+}
+
+/// Send one request to the daemon and decode its response.
+pub fn request(req: Req, timeout_ms: i32) -> Option<Resp> needs { std.sys.Env, sideglide.native.Sys } {
+    let path = control_path()
+    let path_b = std.bytes.of_str(path)
+    let fd = sideglide.native.Sys.unix_connect(path_b.view_of(), timeout_ms)
+    if fd < 0 {
+        return .None
+    }
+    let js = std.json.encode(req)
+    let line = "${js}\n"
+    let payload = std.bytes.of_str(line)
+    if sideglide.native.Sys.fd_write(fd, payload.view_of()) != 0 {
+        sideglide.native.Sys.fd_close(fd)
+        return .None
+    }
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    loop {
+        let n = sideglide.native.Sys.fd_read(fd, mut buf.slice_mut(0u64, 4096u64), timeout_ms)
+        if n <= 0 {
+            break
+        }
+        for i in 0..n.to_u64() {
+            out.push_byte(buf[i])
+        }
+        if n < 4096 {
+            // Keep reading until the daemon closes; the next call returns 0.
+            continue
+        }
+    }
+    sideglide.native.Sys.fd_close(fd)
+    let text = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    let trimmed = text.trim()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    .Some(std.json.decode<Resp>(trimmed) ?? Resp {})
+}
+
+pub fn simple(cmd: str) -> Option<Resp> needs { std.sys.Env, sideglide.native.Sys } {
+    request(Req { cmd: cmd.clone() }, 1000)
+}
+
+pub fn status() -> Option<StatusInfo> needs { std.sys.Env, sideglide.native.Sys } {
+    if request(Req { cmd: "status" }, 800) is .Some(r) {
+        return .Some(r.status)
+    }
+    .None
+}
+
+pub fn is_running() -> bool needs { std.sys.Env, sideglide.native.Sys } {
+    request(Req { cmd: "ping" }, 250) is .Some(r) && r.ok
+}

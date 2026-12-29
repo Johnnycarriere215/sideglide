@@ -1,0 +1,1398 @@
+/// Sideglide daemon: runs in the background. Owns the listening TLS socket, LAN discovery,
+/// pairing, device sessions, input forwarding and the local control socket.
+namespace sideglide.daemon
+
+@derive(std.Json)
+struct HelloMsg {
+    pub v: u64 = 1u64
+    pub id: str = ""
+    pub name: str = ""
+    pub fp: str = ""
+    pub port: u64 = 47820u64
+    pub w: i64 = 1920i64
+    pub h: i64 = 1080i64
+    pub pairing: bool = false
+    pub proof: str = ""
+}
+
+@derive(std.Json)
+struct InfoMsg {
+    pub ok: bool = false
+    pub error: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub fp: str = ""
+    pub port: u64 = 47820u64
+    pub w: i64 = 1920i64
+    pub h: i64 = 1080i64
+    pub t: u64 = 0u64
+    pub x: i64 = 0i64
+    pub y: i64 = 0i64
+}
+
+@derive(std.Json)
+struct Announce {
+    pub t: str = "sg"
+    pub v: u64 = 1u64
+    pub id: str = ""
+    pub name: str = ""
+    pub port: u64 = 47820u64
+    pub fp: str = ""
+    pub w: i64 = 1920i64
+    pub h: i64 = 1080i64
+    pub reply: bool = false
+}
+
+struct Discovered {
+    pub id: str = ""
+    pub name: str = ""
+    pub address: str = ""
+    pub port: u64 = 47820u64
+    pub fp: str = ""
+    pub w: i64 = 1920i64
+    pub h: i64 = 1080i64
+    pub seen_ms: u64 = 0u64
+}
+
+struct Session {
+    pub peer_id: str = ""
+    pub finger: str = ""
+    pub conn: u64 = 0u64
+    pub ip: str = ""
+    pub port: u64 = 47820u64
+    pub last_seen_ms: u64 = 0u64
+    pub next_ping_ms: u64 = 0u64
+    pub ping_sent_ms: u64 = 0u64
+    pub ctl_fd: i32 = -1
+}
+
+struct Daemon {
+    pub cfg: sideglide.core.Config = sideglide.core.Config {}
+    pub cert_path: str = ""
+    pub key_path: str = ""
+    pub cert_fp: str = ""
+    pub listen_fd: i32 = -1
+    pub udp_fd: i32 = -1
+    pub ctl_fd: i32 = -1
+    pub session: Session = Session {}
+    pub has_session: bool = false
+    pub offer: sideglide.core.PairingOffer = sideglide.core.PairingOffer { code: "", issued_ms: 0u64, expires_ms: 0u64 }
+    pub offer_on: bool = false
+    pub cur_x: i64 = 960i64
+    pub cur_y: i64 = 540i64
+    pub on_remote: bool = false
+    pub receiving: bool = false
+    pub held: sideglide.core.InputState = sideglide.core.InputState {}
+    pub captured: bool = false
+    pub virtual_ok: bool = false
+    pub grabbed: bool = false
+    pub capture_error: str = ""
+    pub events_sent: u64 = 0u64
+    pub events_recv: u64 = 0u64
+    pub bytes_sent: u64 = 0u64
+    pub bytes_recv: u64 = 0u64
+    pub reconnects: u64 = 0u64
+    pub rtt_ms: u64 = 0u64
+    pub last_announce_ms: u64 = 0u64
+    pub discovered: Vec<Discovered> = []
+    pub pending_warp_x: i64 = 0i64
+    pub quit: bool = false
+    pub ctl_buf: Vec<u8> = []
+}
+
+// ---------- small helpers ----------
+
+fn raw(s: str) -> Vec<u8> needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.bytes.of_str(s)
+}
+
+fn text_of(buf: [u8]) -> str needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    for i in 0..buf.len() {
+        if buf[i] == 0u8 {
+            break
+        }
+        b.push_byte(buf[i])
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn fmt_hex(data: [u8]) -> str needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.enc.hex_str(data)
+}
+
+fn now_ms() -> u64 needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sideglide.native.Sys.now_ms()
+}
+
+fn log(msg: str) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+// ---------- framing ----------
+
+fn send_frame(mut d: Daemon, kind: u8, payload: [u8]) -> bool needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !d.has_session {
+        return false
+    }
+    let frame = sideglide.core.build_frame(kind, payload)
+    let rc = sideglide.native.Sys.tls_send(d.session.conn, frame.view_of())
+    if rc != 0 {
+        return false
+    }
+    d.bytes_sent += frame.len()
+    true
+}
+
+fn send_json(mut d: Daemon, kind: u8, js: str) -> bool needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let b = raw(js)
+    send_frame(mut d, kind, b.view_of())
+}
+
+fn recv_exact(mut d: Daemon, conn: u64, n: u64, timeout_ms: i32) -> Option<Vec<u8>> needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let out: Vec<u8> = []
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let started = now_ms()
+    while out.len() < n {
+        let elapsed = (now_ms() - started).to_i64()
+        let left = timeout_ms.to_i64() - elapsed
+        if left <= 0i64 {
+            return .None
+        }
+        let want = std.num.min<u64>(4096u64, n - out.len())
+        let slice = if left.to_i32() > 200 { 200i32 } else { left.to_i32() }
+        let r = sideglide.native.Sys.tls_recv(conn, mut buf.slice_mut(0u64, want), slice)
+        if r > 0 {
+            for i in 0..r.to_u64() {
+                out.push(buf[i])
+            }
+            d.bytes_recv += r.to_u64()
+        } else if r == -2 {
+            continue
+        } else {
+            return .None
+        }
+    }
+    .Some(move out)
+}
+
+fn recv_frame(mut d: Daemon, conn: u64, timeout_ms: i32) -> Option<(u8, Vec<u8>)> needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let hdr = recv_exact(mut d, conn, sideglide.core.HDR_LEN, timeout_ms) ?? return .None
+    let parsed = sideglide.core.parse_header(hdr.view_of()) ?? return .None
+    if parsed.len == 0u64 {
+        return .Some((parsed.kind, Vec.new<u8>()))
+    }
+    let payload = recv_exact(mut d, conn, parsed.len, timeout_ms) ?? return .None
+    .Some((parsed.kind, move payload))
+}
+
+// ---------- pairing proof ----------
+
+fn pairing_proof(code: str, initiator_fp: str, responder_fp: str) -> str needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let key = raw(sideglide.core.normalize_code(code))
+    let msg = raw("sideglide-pair-v1|${initiator_fp}|${responder_fp}")
+    let out = Vec.filled<u8>(32u64, 0u8)
+    if sideglide.native.Sys.hmac_sha256(key.view_of(), msg.view_of(), mut out.slice_mut(0u64, 32u64)) != 0 {
+        return ""
+    }
+    fmt_hex(out.view_of())
+}
+
+// ---------- config / screens ----------
+
+fn save_cfg(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    let _ = sideglide.core.save_config(d.cfg.clone())
+}
+
+fn screens_of(cfg: sideglide.core.Config) -> Vec<sideglide.core.PlacedScreen> needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let out: Vec<sideglide.core.PlacedScreen> = []
+    out.push(sideglide.core.PlacedScreen {
+        id: cfg.device_id.clone()
+        rect: sideglide.core.Rect { x: 0i64, y: 0i64, w: cfg.width, h: cfg.height }
+    })
+    for i in 0..cfg.devices.len() {
+        let dev = cfg.devices[i].clone()
+        out.push(sideglide.core.PlacedScreen { id: dev.id.clone(), rect: sideglide.core.rect_of(dev.clone()) })
+    }
+    out
+}
+
+fn base64ish_id(bytes: [u8]) -> str needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let out: Vec<str> = []
+    for i in 0..bytes.len() {
+        let v = bytes[i].to_u64()
+        out.push(alphabet[(v % 36u64)..(v % 36u64) + 1u64].clone())
+    }
+    std.text.join(out, "")
+}
+
+fn new_device_id() -> str needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let b = Vec.filled<u8>(12u64, 0u8)
+    let _ = sideglide.native.Sys.rand(mut b.slice_mut(0u64, 12u64))
+    base64ish_id(b.view_of())
+}
+
+fn ensure_config(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if d.cfg.device_id.len() == 0u64 {
+        d.cfg.device_id = new_device_id()
+    }
+    if !sideglide.core.valid_device_name(d.cfg.device_name) {
+        let host_opt = std.sys.Env.var("HOSTNAME")
+        d.cfg.device_name = "Sideglide Desktop".clone()
+        if host_opt is .Some(h) {
+            if sideglide.core.valid_device_name(h) {
+                d.cfg.device_name = h.clone()
+            }
+        }
+    }
+    save_cfg(mut d)
+}
+
+// ---------- control socket handling ----------
+
+fn fill_status(d: Daemon) -> sideglide.control.StatusInfo needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let now = now_ms()
+    let peers: Vec<sideglide.control.PeerInfo> = []
+    for i in 0..d.cfg.devices.len() {
+        let dev = d.cfg.devices[i].clone()
+        let connected = d.has_session && d.session.peer_id == dev.id
+        let pairing = d.has_session && d.session.peer_id == dev.id && d.receiving
+        peers.push(sideglide.control.PeerInfo {
+            id: dev.id.clone()
+            name: dev.name.clone()
+            address: dev.address.clone()
+            port: dev.port
+            fp: dev.fp.clone()
+            connected: connected
+            pairing: pairing
+            x: dev.x
+            y: dev.y
+            width: dev.width
+            height: dev.height
+            last_seen_ms: dev.last_seen_ms
+        })
+    }
+    let active = d.offer_on && sideglide.core.offer_active(d.offer, now)
+    sideglide.control.StatusInfo {
+        device_id: d.cfg.device_id.clone()
+        device_name: d.cfg.device_name.clone()
+        cert_fp: d.cert_fp.clone()
+        port: d.cfg.port
+        width: d.cfg.width
+        height: d.cfg.height
+        input_capture: d.captured
+        input_virtual: d.virtual_ok
+        capture_error: d.capture_error.clone()
+        cursor_remote: if d.on_remote { d.session.peer_id.clone() } else { "" }
+        session_peer: if d.has_session { d.session.peer_id.clone() } else { "" }
+        session_state: if d.has_session && d.receiving { "remote-control" } else if d.has_session && d.on_remote { "sending" } else if d.has_session { "connected" } else { "idle" }
+        pairing_active: active
+        pairing_code: if active { d.offer.code.clone() } else { "" }
+        pairing_remaining_s: if active { sideglide.core.offer_remaining_s(d.offer, now) } else { 0u64 }
+        discovery: d.cfg.discovery
+        rtt_ms: d.rtt_ms
+        events_sent: d.events_sent
+        events_recv: d.events_recv
+        bytes_sent: d.bytes_sent
+        bytes_recv: d.bytes_recv
+        reconnects: d.reconnects
+        peers: move peers
+    }
+}
+
+fn ok_resp() -> sideglide.control.Resp needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sideglide.control.Resp { ok: true }
+}
+
+fn err_resp(msg: str) -> sideglide.control.Resp needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sideglide.control.Resp { ok: false, error: msg.clone() }
+}
+
+fn ok_with_status(d: Daemon) -> sideglide.control.Resp needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sideglide.control.Resp { ok: true, status: fill_status(d) }
+}
+
+// ---------- session management ----------
+
+fn update_grab(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let want = (d.on_remote || d.receiving) && d.captured
+    if want != d.grabbed {
+        sideglide.native.Sys.input_grab(if want { 1i32 } else { 0i32 })
+        d.grabbed = want
+    }
+}
+
+fn emit_event(mut d: Daemon, e: sideglide.core.WireEvent) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if e.etype == sideglide.core.EV_BUTTON {
+        let _ = sideglide.native.Sys.input_emit(1u8, e.code, e.value)
+    } else if e.etype == sideglide.core.EV_KEY {
+        let _ = sideglide.native.Sys.input_emit(2u8, e.code, e.value)
+    } else if e.etype == sideglide.core.EV_SCROLL {
+        let _ = sideglide.native.Sys.input_emit(3u8, e.code, e.value)
+    }
+    let _ = d
+}
+
+fn release_received(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let evs = sideglide.core.release_all(mut d.held)
+    for e in evs {
+        emit_event(mut d, e)
+    }
+}
+
+fn send_events(mut d: Daemon, evs: [sideglide.core.WireEvent]) -> bool needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !d.has_session || evs.len() == 0u64 {
+        return true
+    }
+    let payload = sideglide.core.encode_events(evs)
+    d.events_sent += evs.len()
+    send_frame(mut d, sideglide.core.FRAME_EVENTS, payload.view_of())
+}
+
+fn close_session(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !d.has_session {
+        return
+    }
+    // Tell the peer to release anything it holds and say goodbye.
+    if d.on_remote {
+        let st = d.held.clone()
+        let evs = sideglide.core.release_all(mut st)
+        let _ = send_events(mut d, evs.view_of())
+        d.held = sideglide.core.InputState {}
+    }
+    let _ = send_json(mut d, sideglide.core.FRAME_BYE, std.json.encode(InfoMsg {}));
+    if d.receiving {
+        release_received(mut d)
+        d.receiving = false
+    }
+    sideglide.native.Sys.tls_close(d.session.conn)
+    d.has_session = false
+    d.session = Session {}
+    d.on_remote = false
+    d.held = sideglide.core.InputState {}
+    update_grab(mut d)
+}
+
+fn set_session(mut d: Daemon, peer_id: str, fp: str, conn: u64, ip: str, port: u64, now: u64) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    d.session = Session {
+        peer_id: peer_id.clone()
+        finger: fp.clone()
+        conn: conn
+        ip: ip.clone()
+        port: port
+        last_seen_ms: now
+        next_ping_ms: now + 2000u64
+        ping_sent_ms: 0u64
+        ctl_fd: -1
+    }
+    d.has_session = true
+    for i in 0..d.cfg.devices.len() {
+        if d.cfg.devices[i].id == peer_id {
+            let changed = d.cfg.devices[i].address != ip || d.cfg.devices[i].port != port || d.cfg.devices[i].last_seen_ms == 0u64
+            d.cfg.devices[i].last_seen_ms = now
+            if ip.len() > 0u64 {
+                d.cfg.devices[i].address = ip.clone()
+            }
+            if port > 0u64 {
+                d.cfg.devices[i].port = port
+            }
+            let _ = changed
+        }
+    }
+}
+
+fn touch_session(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    d.session.last_seen_ms = now_ms()
+}
+
+// ---------- handshakes ----------
+
+fn hello_of(d: Daemon, pairing: bool, proof: str) -> HelloMsg needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    HelloMsg {
+        v: sideglide.core.PROTOCOL_VERSION
+        id: d.cfg.device_id.clone()
+        name: d.cfg.device_name.clone()
+        fp: d.cert_fp.clone()
+        port: d.cfg.port
+        w: d.cfg.width
+        h: d.cfg.height
+        pairing: pairing
+        proof: proof.clone()
+    }
+}
+
+fn info_of(d: Daemon, ok: bool, error: str) -> InfoMsg needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    InfoMsg {
+        ok: ok
+        error: error.clone()
+        id: d.cfg.device_id.clone()
+        name: d.cfg.device_name.clone()
+        fp: d.cert_fp.clone()
+        port: d.cfg.port
+        w: d.cfg.width
+        h: d.cfg.height
+    }
+}
+
+/// Pair a new device from this side: connect to `host:port`, present `code`, save the peer.
+fn pair_join(mut d: Daemon, host: str, port: u64, code: str) -> sideglide.control.Resp needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    let tcp_port: u16 = if port > 0u64 && port <= 65535u64 { port.to_u16() } else { d.cfg.port.to_u16() }
+    let host_b = raw(host)
+    let fd = sideglide.native.Sys.net_connect(host_b.view_of(), tcp_port, d.cfg.connection_timeout_ms.to_i32())
+    if fd < 0 {
+        return err_resp("Cannot reach ${host}:${tcp_port}. Check the address and firewall.")
+    }
+    let cert = raw(d.cert_path)
+    let key = raw(d.key_path)
+    let peer_fp_buf = Vec.filled<u8>(65u64, 0u8)
+    let no_pin = Vec.filled<u8>(0u64, 0u8)
+    let conn = sideglide.native.Sys.tls_connect(fd, cert.view_of(), key.view_of(), no_pin.view_of(), mut peer_fp_buf.slice_mut(0u64, 65u64))
+    if conn == 0u64 {
+        return err_resp("TLS handshake failed.")
+    }
+    let peer_fp = text_of(peer_fp_buf.view_of())
+    let my_fp = d.cert_fp.clone()
+    let proof = pairing_proof(code, my_fp, peer_fp)
+    let hello = hello_of(d, true, proof)
+    let ok_send = {
+        let prev = d.has_session
+        let keep = d.session.clone()
+        d.has_session = true
+        d.session.conn = conn
+        let sent = send_json(mut d, sideglide.core.FRAME_HELLO, std.json.encode(hello))
+        if sent {
+            d.has_session = prev
+            d.session = keep
+            true
+        } else {
+            false
+        }
+    }
+    let _ = ok_send
+    d.has_session = true
+    d.session.conn = conn
+    let frame = recv_frame(mut d, conn, 5000)
+    d.has_session = false
+    d.session = Session {}
+    if frame is .None {
+        sideglide.native.Sys.tls_close(conn)
+        return err_resp("No pairing response from the other computer.")
+    }
+    let got = frame ?? (0u8, Vec.new<u8>())
+    if got.0 != sideglide.core.FRAME_PAIR_RESULT {
+        sideglide.native.Sys.tls_close(conn)
+        return err_resp("Unexpected pairing response.")
+    }
+    let msg = std.json.decode<InfoMsg>(text_of(got.1.view_of())) ?? InfoMsg {}
+    if !msg.ok || msg.id.len() == 0u64 {
+        sideglide.native.Sys.tls_close(conn)
+        let why = if msg.error.len() > 0u64 { msg.error.clone() } else { "Pairing was refused.".clone() }
+        return err_resp(why)
+    }
+    if msg.fp != peer_fp {
+        sideglide.native.Sys.tls_close(conn)
+        return err_resp("The other computer's certificate changed during pairing.")
+    }
+    // Save the newly paired device, to the right of this screen.
+    let existing = sideglide.core.find_device(d.cfg.clone(), msg.id.clone())
+    let dev = if existing is .Some(old) {
+        let o = old
+        o.name = msg.name.clone()
+        o.address = host.clone()
+        o.port = msg.port
+        o.fp = msg.fp.clone()
+        o
+    } else {
+        sideglide.core.Device {
+            id: msg.id.clone()
+            name: msg.name.clone()
+            address: host.clone()
+            port: msg.port
+            fp: msg.fp.clone()
+            x: d.cfg.width
+            y: 0i64
+            width: msg.w
+            height: msg.h
+            last_seen_ms: now_ms()
+        }
+    }
+    sideglide.core.upsert_device(mut d.cfg, dev)
+    save_cfg(mut d)
+    // Keep the connection as the active session. The server sent its HELLO_ACK style
+    // result; both sides now consider the session established.
+    let now = now_ms()
+    let dev_port = msg.port
+    set_session(mut d, msg.id.clone(), peer_fp.clone(), conn, host.clone(), dev_port, now)
+    d.reconnects += 1u64
+    let resp = ok_with_status(d.clone())
+    resp.ok = true
+    resp
+}
+
+/// Server side: handle a new incoming TCP connection (blocking TLS + handshake).
+fn serve_incoming(mut d: Daemon, fd: i32) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    let ip_buf = Vec.filled<u8>(16u64, 0u8)
+    let _ = sideglide.native.Sys.peer_ip(fd, mut ip_buf.slice_mut(0u64, 16u64))
+    let ip = text_of(ip_buf.view_of())
+    let cert = raw(d.cert_path)
+    let key = raw(d.key_path)
+    let peer_fp_buf = Vec.filled<u8>(65u64, 0u8)
+    let conn = sideglide.native.Sys.tls_accept(fd, cert.view_of(), key.view_of(), mut peer_fp_buf.slice_mut(0u64, 65u64))
+    if conn == 0u64 {
+        return
+    }
+    let peer_fp = text_of(peer_fp_buf.view_of())
+    let prev_session = d.session.clone()
+    let prev_has = d.has_session
+    let prev_on_remote = d.on_remote
+    let prev_receiving = d.receiving
+    d.has_session = true
+    d.session.conn = conn
+    let frame = recv_frame(mut d, conn, 4000)
+    d.has_session = prev_has
+    d.session = prev_session
+    if frame is .None {
+        sideglide.native.Sys.tls_close(conn)
+        return
+    }
+    let got = frame ?? (0u8, Vec.new<u8>())
+    if got.0 != sideglide.core.FRAME_HELLO {
+        sideglide.native.Sys.tls_close(conn)
+        return
+    }
+    let hello = std.json.decode<HelloMsg>(text_of(got.1.view_of())) ?? HelloMsg {}
+    if hello.id.len() == 0u64 || hello.id == d.cfg.device_id || hello.fp != peer_fp {
+        sideglide.native.Sys.tls_close(conn)
+        return
+    }
+    let now = now_ms()
+    if hello.pairing {
+        // Verify the pairing proof before consuming the single-use code.
+        let active = d.offer_on && sideglide.core.offer_active(d.offer, now)
+        let expect = pairing_proof(d.offer.code.clone(), peer_fp.clone(), d.cert_fp.clone())
+        let accepted = false
+        if active && expect.len() > 0u64 && sideglide.core.code_equal(expect, hello.proof.clone()) {
+            if sideglide.core.verify_offer(mut d.offer, d.offer.code.clone(), now) {
+                accepted = true
+            }
+        } else if active {
+            // Count a bad proof as a failed attempt.
+            let _ = sideglide.core.verify_offer(mut d.offer, "0000-0000-0000-0000".clone(), now)
+        }
+        if !accepted {
+            d.offer_on = active && sideglide.core.offer_active(d.offer, now)
+            d.has_session = true
+            d.session.conn = conn
+            let _ = send_json(mut d, sideglide.core.FRAME_PAIR_RESULT, std.json.encode(info_of(d.clone(), false, "Wrong or expired pairing code.".clone())))
+            d.has_session = false
+            d.session = Session {}
+            sideglide.native.Sys.tls_close(conn)
+            return
+        }
+        d.offer_on = false
+        let existing = sideglide.core.find_device(d.cfg.clone(), hello.id.clone())
+        let dev = if existing is .Some(old) {
+            let o = old
+            o.name = hello.name.clone()
+            o.address = ip.clone()
+            o.port = hello.port
+            o.fp = peer_fp.clone()
+            o.width = hello.w
+            o.height = hello.h
+            o
+        } else {
+            sideglide.core.Device {
+                id: hello.id.clone()
+                name: hello.name.clone()
+                address: ip.clone()
+                port: hello.port
+                fp: peer_fp.clone()
+                x: d.cfg.width
+                y: 0i64
+                width: hello.w
+                height: hello.h
+                last_seen_ms: now
+            }
+        }
+        sideglide.core.upsert_device(mut d.cfg, dev)
+        save_cfg(mut d)
+        if d.has_session {
+            sideglide.native.Sys.tls_close(d.session.conn)
+            d.has_session = prev_has && false
+            d.session = Session {}
+        }
+        d.on_remote = false
+        d.receiving = false
+        set_session(mut d, hello.id.clone(), peer_fp.clone(), conn, ip.clone(), hello.port, now)
+        d.has_session = true
+        let _ = send_json(mut d, sideglide.core.FRAME_PAIR_RESULT, std.json.encode(info_of(d.clone(), true, "".clone())))
+        d.reconnects += 1u64
+        d.cur_x = d.cfg.width / 2i64
+        d.cur_y = d.cfg.height / 2i64
+        update_grab(mut d)
+        let _ = (prev_on_remote, prev_receiving)
+        return
+    }
+    // Normal reconnection: the device must already be paired and its certificate must match.
+    let known = sideglide.core.find_device(d.cfg.clone(), hello.id.clone())
+    let allowed = false
+    if known is .Some(dev) {
+        if dev.fp == peer_fp && dev.fp.len() > 0u64 {
+            allowed = true
+        }
+    }
+    if !allowed {
+        let tmp = d.clone()
+        d.has_session = true
+        d.session.conn = conn
+        let _ = send_json(mut d, sideglide.core.FRAME_ERROR, std.json.encode(info_of(tmp, false, "This computer is not paired.".clone())))
+        d.has_session = false
+        d.session = Session {}
+        sideglide.native.Sys.tls_close(conn)
+        return
+    }
+    if d.has_session {
+        // Single active session: replace the old one cleanly.
+        close_session(mut d)
+    }
+    set_session(mut d, hello.id.clone(), peer_fp.clone(), conn, ip.clone(), hello.port, now)
+    d.has_session = true
+    d.on_remote = false
+    d.receiving = false
+    d.held = sideglide.core.InputState {}
+    let _ = send_json(mut d, sideglide.core.FRAME_HELLO_ACK, std.json.encode(info_of(d.clone(), true, "".clone())))
+    d.cur_x = d.cfg.width / 2i64
+    d.cur_y = d.cfg.height / 2i64
+    update_grab(mut d)
+    let _ = prev_on_remote
+    let _ = prev_receiving
+}
+
+/// Connect to a paired device and establish a session.
+fn connect_to(mut d: Daemon, id: str) -> bool needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if d.has_session && d.session.peer_id == id {
+        return true
+    }
+    let found = sideglide.core.find_device(d.cfg.clone(), id.clone())
+    if found is .None {
+        return false
+    }
+    let dev = found ?? sideglide.core.Device {}
+    if dev.address.len() == 0u64 || dev.fp.len() == 0u64 {
+        return false
+    }
+    if d.has_session {
+        close_session(mut d)
+    }
+    let host_b = raw(dev.address.clone())
+    let fd = sideglide.native.Sys.net_connect(host_b.view_of(), dev.port.to_u16(), d.cfg.connection_timeout_ms.to_i32())
+    if fd < 0 {
+        return false
+    }
+    let cert = raw(d.cert_path)
+    let key = raw(d.key_path)
+    let pin = raw(dev.fp.clone())
+    let peer_fp_buf = Vec.filled<u8>(65u64, 0u8)
+    let conn = sideglide.native.Sys.tls_connect(fd, cert.view_of(), key.view_of(), pin.view_of(), mut peer_fp_buf.slice_mut(0u64, 65u64))
+    if conn == 0u64 {
+        return false
+    }
+    let peer_fp = text_of(peer_fp_buf.view_of())
+    d.has_session = true
+    d.session = Session { conn: conn, ctl_fd: -1 }
+    let hello = hello_of(d, false, "")
+    let sent = send_json(mut d, sideglide.core.FRAME_HELLO, std.json.encode(hello))
+    if !sent {
+        d.has_session = false
+        sideglide.native.Sys.tls_close(conn)
+        return false
+    }
+    let frame = recv_frame(mut d, conn, 4000)
+    if frame is .None {
+        d.has_session = false
+        sideglide.native.Sys.tls_close(conn)
+        return false
+    }
+    let got = frame ?? (0u8, Vec.new<u8>())
+    let msg = std.json.decode<InfoMsg>(text_of(got.1.view_of())) ?? InfoMsg {}
+    if got.0 != sideglide.core.FRAME_HELLO_ACK || !msg.ok || msg.fp != peer_fp {
+        d.has_session = false
+        sideglide.native.Sys.tls_close(conn)
+        return false
+    }
+    let now = now_ms()
+    set_session(mut d, id.clone(), peer_fp.clone(), conn, dev.address.clone(), dev.port, now)
+    d.has_session = true
+    d.reconnects += 1u64
+    save_cfg(mut d)
+    true
+}
+
+// ---------- receiving events and returning control ----------
+
+fn return_to_local(mut d: Daemon, x: i64, y: i64, from_peer: bool) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if from_peer {
+        // The peer gave the pointer back to us.
+        if d.on_remote {
+            d.on_remote = false
+            d.held = sideglide.core.InputState {}
+            d.cur_x = x
+            d.cur_y = y
+            let _ = sideglide.native.Sys.input_warp(x.to_i32(), y.to_i32())
+            update_grab(mut d)
+        }
+    } else {
+        if d.receiving {
+            release_received(mut d)
+            let evs = sideglide.core.release_all(mut d.held)
+            for e in evs {
+                emit_event(mut d, e)
+            }
+            d.receiving = false
+            d.cur_x = x
+            d.cur_y = y
+            update_grab(mut d)
+        }
+    }
+}
+
+fn send_return(mut d: Daemon, t: sideglide.core.Transfer) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let msg = InfoMsg { ok: true, x: t.x, y: t.y }
+    let _ = send_json(mut d, sideglide.core.FRAME_RETURN, std.json.encode(msg))
+    d.receiving = false
+    d.cur_x = t.x
+    d.cur_y = t.y
+    release_received(mut d)
+    update_grab(mut d)
+}
+
+fn apply_remote(mut d: Daemon, payload: [u8]) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let evs = sideglide.core.decode_events(payload)
+    d.events_recv += evs.len()
+    let moved = false
+    for i in 0..evs.len() {
+        let e = evs[i]
+        if e.etype == sideglide.core.EV_POINTER {
+            if e.code == sideglide.core.AXIS_X {
+                d.cur_x += e.value.to_i64()
+                let _ = sideglide.native.Sys.input_emit(0u8, 0u16, e.value)
+                moved = true
+            } else {
+                d.cur_y += e.value.to_i64()
+                let _ = sideglide.native.Sys.input_emit(0u8, 1u16, e.value)
+                moved = true
+            }
+        } else if e.etype == sideglide.core.EV_BUTTON {
+            let _ = sideglide.core.apply_event(mut d.held, e.clone())
+            emit_event(mut d, e.clone())
+        } else if e.etype == sideglide.core.EV_KEY {
+            if d.cfg.keyboard {
+                let _ = sideglide.core.apply_event(mut d.held, e.clone())
+                emit_event(mut d, e.clone())
+            }
+        } else if e.etype == sideglide.core.EV_SCROLL {
+            if d.cfg.scroll {
+                emit_event(mut d, e.clone())
+            }
+        } else if e.etype == sideglide.core.EV_RELEASE_ALL {
+            release_received(mut d)
+        } else if e.etype == sideglide.core.EV_WARP {
+            if e.code == sideglide.core.AXIS_X {
+                d.pending_warp_x = e.value.to_i64()
+            } else {
+                d.cur_x = d.pending_warp_x
+                d.cur_y = e.value.to_i64()
+                let _ = sideglide.native.Sys.input_warp(d.cur_x.to_i32(), d.cur_y.to_i32())
+                if !d.receiving {
+                    d.receiving = true
+                    update_grab(mut d)
+                }
+            }
+        }
+    }
+    if !d.receiving {
+        return
+    }
+    if moved {
+        let screens = screens_of(d.cfg.clone())
+        let peer = d.session.peer_id.clone()
+        if sideglide.core.find_transfer(screens, d.cfg.device_id.clone(), d.cur_x, d.cur_y) is .Some(t) {
+            if t.device_id == peer {
+                send_return(mut d, t)
+            } else {
+                let r = sideglide.core.Rect { x: 0i64, y: 0i64, w: d.cfg.width, h: d.cfg.height }
+                let (cx, cy) = sideglide.core.clamp_point(r, d.cur_x, d.cur_y)
+                d.cur_x = cx
+                d.cur_y = cy
+            }
+        }
+    }
+}
+
+fn poll_session(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !d.has_session {
+        return
+    }
+    let conn = d.session.conn
+    let now = now_ms()
+    if now >= d.session.next_ping_ms {
+        d.session.ping_sent_ms = now
+        d.session.next_ping_ms = now + 2000u64
+        let _ = send_json(mut d, sideglide.core.FRAME_PING, std.json.encode(InfoMsg { t: now }))
+    }
+    let frame = recv_frame(mut d, conn, 5)
+    if frame is .Some(f) {
+        let kind = f.0
+        let payload = f.1
+        touch_session(mut d)
+        if kind == sideglide.core.FRAME_EVENTS {
+            apply_remote(mut d, payload.view_of())
+        } else if kind == sideglide.core.FRAME_PING {
+            let _ = send_frame(mut d, sideglide.core.FRAME_PONG, payload.view_of())
+        } else if kind == sideglide.core.FRAME_PONG {
+            if d.session.ping_sent_ms > 0u64 && now >= d.session.ping_sent_ms {
+                d.rtt_ms = now - d.session.ping_sent_ms
+            }
+        } else if kind == sideglide.core.FRAME_RETURN {
+            let msg = std.json.decode<InfoMsg>(text_of(payload.view_of())) ?? InfoMsg {}
+            return_to_local(mut d, msg.x, msg.y, true)
+        } else if kind == sideglide.core.FRAME_BYE {
+            close_session(mut d)
+            return
+        } else if kind == sideglide.core.FRAME_ERROR {
+            close_session(mut d)
+            return
+        }
+    }
+    if d.has_session && now - d.session.last_seen_ms > 10000u64 {
+        log("sideglide: session timed out")
+        close_session(mut d)
+    }
+}
+
+// ---------- local input capture and forwarding ----------
+
+fn forward_local(mut d: Daemon, ev: sideglide.native.RawInput) -> bool needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let out: Vec<sideglide.core.WireEvent> = []
+    if ev.etype == 2u16 {
+        // EV_REL
+        if ev.code == 0u16 || ev.code == 1u16 {
+            out.push(sideglide.core.WireEvent {
+                etype: sideglide.core.EV_POINTER
+                code: if ev.code == 0u16 { sideglide.core.AXIS_X } else { sideglide.core.AXIS_Y }
+                value: ev.value
+            })
+        } else if ev.code == 8u16 || ev.code == 11u16 {
+            if d.cfg.scroll {
+                out.push(sideglide.core.WireEvent { etype: sideglide.core.EV_SCROLL, code: 0u16, value: ev.value })
+            }
+        } else if ev.code == 6u16 || ev.code == 12u16 {
+            if d.cfg.scroll {
+                out.push(sideglide.core.WireEvent { etype: sideglide.core.EV_SCROLL, code: 1u16, value: ev.value })
+            }
+        }
+    } else if ev.etype == 1u16 {
+        // EV_KEY
+        if ev.code >= 256u16 {
+            if ev.code >= 272u16 && ev.code <= 279u16 {
+                let _ = sideglide.core.apply_event(mut d.held, sideglide.core.WireEvent { etype: sideglide.core.EV_BUTTON, code: ev.code, value: ev.value })
+                out.push(sideglide.core.WireEvent { etype: sideglide.core.EV_BUTTON, code: ev.code, value: ev.value })
+            }
+        } else if d.cfg.keyboard {
+            let _ = sideglide.core.apply_event(mut d.held, sideglide.core.WireEvent { etype: sideglide.core.EV_KEY, code: ev.code, value: ev.value })
+            out.push(sideglide.core.WireEvent { etype: sideglide.core.EV_KEY, code: ev.code, value: ev.value })
+        }
+    }
+    if out.len() == 0u64 {
+        return true
+    }
+    let ok = send_events(mut d, out.view_of())
+    if !ok {
+        log("sideglide: send failed, releasing remote input")
+        close_session(mut d)
+        return false
+    }
+    true
+}
+
+fn begin_transfer(mut d: Daemon, t: sideglide.core.Transfer) -> bool needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    // Ensure the target device is paired and connected.
+    let paired = sideglide.core.find_device(d.cfg.clone(), t.device_id.clone())
+    if paired is .None {
+        return false
+    }
+    if !d.has_session || d.session.peer_id != t.device_id {
+        if !d.cfg.auto_connect {
+            return false
+        }
+        if !connect_to(mut d, t.device_id.clone()) {
+            return false
+        }
+    }
+    // Send absolute placement first, then enter remote mode.
+    let warp: Vec<sideglide.core.WireEvent> = []
+    warp.push(sideglide.core.WireEvent { etype: sideglide.core.EV_WARP, code: sideglide.core.AXIS_X, value: t.x.to_i32() })
+    warp.push(sideglide.core.WireEvent { etype: sideglide.core.EV_WARP, code: sideglide.core.AXIS_Y, value: t.y.to_i32() })
+    if !send_events(mut d, warp.view_of()) {
+        close_session(mut d)
+        return false
+    }
+    d.on_remote = true
+    d.held = sideglide.core.InputState {}
+    d.cur_x = 0i64
+    d.cur_y = 0i64
+    d.session.last_seen_ms = now_ms()
+    update_grab(mut d)
+    true
+}
+
+fn handle_local_input(mut d: Daemon, ev: sideglide.native.RawInput) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if d.receiving {
+        return
+    }
+    if d.on_remote {
+        let _ = forward_local(mut d, ev)
+        return
+    }
+    // Local tracking: only relative motion moves the tracked cursor.
+    if ev.etype == 2u16 && (ev.code == 0u16 || ev.code == 1u16) {
+        let nx = if ev.code == 0u16 { d.cur_x + ev.value.to_i64() } else { d.cur_x }
+        let ny = if ev.code == 1u16 { d.cur_y + ev.value.to_i64() } else { d.cur_y }
+        // Clamp large jumps first.
+        let r = sideglide.core.Rect { x: 0i64, y: 0i64, w: d.cfg.width, h: d.cfg.height }
+        let screens = screens_of(d.cfg.clone())
+        let transfer = sideglide.core.find_transfer(screens, d.cfg.device_id.clone(), nx, ny)
+        if transfer is .Some(t) {
+            if begin_transfer(mut d, t) {
+                return
+            }
+            let (cx, cy) = sideglide.core.clamp_point(r, nx, ny)
+            d.cur_x = cx
+            d.cur_y = cy
+            return
+        }
+        let (cx, cy) = sideglide.core.clamp_point(r, nx, ny)
+        d.cur_x = cx
+        d.cur_y = cy
+    }
+}
+
+fn poll_input(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if !d.captured {
+        return
+    }
+    loop {
+        let ev = sideglide.native.RawInput {}
+        let r = sideglide.native.Sys.input_poll(mut ev, 0)
+        if r != 1 {
+            break
+        }
+        handle_local_input(mut d, ev)
+    }
+}
+
+// ---------- discovery ----------
+
+fn announce(mut d: Daemon, now: u64) needs { sideglide.native.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if d.udp_fd < 0 {
+        return
+    }
+    let msg = Announce {
+        id: d.cfg.device_id.clone()
+        name: d.cfg.device_name.clone()
+        port: d.cfg.port
+        fp: d.cert_fp.clone()
+        w: d.cfg.width
+        h: d.cfg.height
+        reply: false
+    }
+    let b = raw(std.json.encode(msg))
+    let dport = (d.cfg.port + 1u64).to_u16()
+    let _ = sideglide.native.Sys.udp_broadcast(d.udp_fd, dport, b.view_of())
+    d.last_announce_ms = now
+}
+
+fn note_discovered(mut d: Daemon, a: Announce, address: str, now: u64) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if a.id.len() == 0u64 || a.id == d.cfg.device_id {
+        return
+    }
+    let found = false
+    for i in 0..d.discovered.len() {
+        if d.discovered[i].id == a.id {
+            d.discovered[i].name = a.name.clone()
+            d.discovered[i].address = address.clone()
+            d.discovered[i].port = a.port
+            d.discovered[i].fp = a.fp.clone()
+            d.discovered[i].w = a.w
+            d.discovered[i].h = a.h
+            d.discovered[i].seen_ms = now
+            found = true
+        }
+    }
+    if !found {
+        d.discovered.push(Discovered {
+            id: a.id.clone()
+            name: a.name.clone()
+            address: address.clone()
+            port: a.port
+            fp: a.fp.clone()
+            w: a.w
+            h: a.h
+            seen_ms: now
+        })
+    }
+    // If this is a paired device, refresh its address when its certificate still matches.
+    let known = sideglide.core.find_device(d.cfg.clone(), a.id.clone())
+    if known is .Some(dev) {
+        if dev.fp == a.fp && dev.fp.len() > 0u64 && (dev.address != address || dev.port != a.port) {
+            let nd = dev
+            nd.address = address.clone()
+            nd.port = a.port
+            sideglide.core.upsert_device(mut d.cfg, nd)
+            save_cfg(mut d)
+        }
+    }
+}
+
+fn poll_discovery(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if d.udp_fd < 0 {
+        return
+    }
+    let buf = Vec.filled<u8>(2048u64, 0u8)
+    let src = Vec.filled<u8>(16u64, 0u8)
+    loop {
+        let n = sideglide.native.Sys.udp_recv(d.udp_fd, mut buf.slice_mut(0u64, 2048u64), mut src.slice_mut(0u64, 16u64), 0)
+        if n <= 0 {
+            break
+        }
+        let text = text_of(buf.slice(0u64, n.to_u64()))
+        let a = std.json.decode<Announce>(text) ?? Announce {}
+        if a.t != "sg" || a.v != sideglide.core.PROTOCOL_VERSION {
+            continue
+        }
+        let now = now_ms()
+        let address = text_of(src.view_of())
+        let from_peer = a.id.clone()
+        let want_reply = !a.reply
+        note_discovered(mut d, a.clone(), address.clone(), now)
+        if want_reply && d.udp_fd >= 0 {
+            let reply = Announce {
+                id: d.cfg.device_id.clone()
+                name: d.cfg.device_name.clone()
+                port: d.cfg.port
+                fp: d.cert_fp.clone()
+                w: d.cfg.width
+                h: d.cfg.height
+                reply: true
+            }
+            let b = raw(std.json.encode(reply))
+            let _ = from_peer
+            let _ = sideglide.native.Sys.udp_send(d.udp_fd, src.view_of(), (d.cfg.port + 1u64).to_u16(), b.view_of())
+        }
+    }
+}
+
+// ---------- control requests ----------
+
+fn handle_request(mut d: Daemon, text: str) -> sideglide.control.Resp needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    let req = std.json.decode<sideglide.control.Req>(text) ?? sideglide.control.Req {}
+    let cmd = req.cmd.clone()
+    if cmd == "ping" {
+        return ok_resp()
+    }
+    if cmd == "status" {
+        return ok_with_status(d.clone())
+    }
+    if cmd == "pair_start" {
+        let b = Vec.filled<u8>(10u64, 0u8)
+        let _ = sideglide.native.Sys.rand(mut b.slice_mut(0u64, 10u64))
+        let code = sideglide.core.encode_pairing(b.view_of())
+        let now = now_ms()
+        d.offer = sideglide.core.new_offer(code.clone(), now)
+        d.offer_on = true
+        let r = ok_with_status(d.clone())
+        r.code = code
+        r.expires_ms = d.offer.expires_ms
+        return r
+    }
+    if cmd == "pair_cancel" {
+        d.offer_on = false
+        d.offer = sideglide.core.new_offer("".clone(), 0u64)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "pair_join" {
+        let r = pair_join(mut d, req.host.clone(), req.port, req.code.clone())
+        r.status = fill_status(d.clone())
+        return r
+    }
+    if cmd == "connect" {
+        if connect_to(mut d, req.id.clone()) {
+            return ok_with_status(d.clone())
+        }
+        let r = err_resp("Could not connect to the computer.")
+        r.status = fill_status(d.clone())
+        return r
+    }
+    if cmd == "disconnect" {
+        close_session(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "forget" {
+        if d.has_session && d.session.peer_id == req.id {
+            close_session(mut d)
+        }
+        let _ = sideglide.core.remove_device(mut d.cfg, req.id.clone())
+        let keep: Vec<Discovered> = []
+        let _ = keep
+        save_cfg(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "rename" {
+        if !sideglide.core.valid_device_name(req.name.clone()) {
+            return err_resp("Choose a name with 1 to 64 characters.")
+        }
+        d.cfg.device_name = req.name.clone()
+        save_cfg(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "move_device" {
+        for i in 0..d.cfg.devices.len() {
+            if d.cfg.devices[i].id == req.id {
+                d.cfg.devices[i].x = req.x
+                d.cfg.devices[i].y = req.y
+                if req.width > 0i64 {
+                    d.cfg.devices[i].width = req.width
+                }
+                if req.height > 0i64 {
+                    d.cfg.devices[i].height = req.height
+                }
+            }
+        }
+        save_cfg(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "set_setting" {
+        let k = req.key.clone()
+        let v = req.value
+        if k == "auto_connect" {
+            d.cfg.auto_connect = v
+        } else if k == "autostart" {
+            d.cfg.autostart = v
+        } else if k == "keyboard" {
+            d.cfg.keyboard = v
+        } else if k == "scroll" {
+            d.cfg.scroll = v
+        } else if k == "clipboard" {
+            d.cfg.clipboard = v
+        } else if k == "notifications" {
+            d.cfg.notifications = v
+        } else if k == "edge_lock" {
+            d.cfg.edge_lock = v
+        } else if k == "align_edges" {
+            d.cfg.align_edges = v
+        } else if k == "discovery" {
+            if d.cfg.discovery != v && d.udp_fd >= 0 {
+                sideglide.native.Sys.fd_close(d.udp_fd)
+                d.udp_fd = -1
+            }
+            d.cfg.discovery = v
+            if v && d.udp_fd < 0 {
+                d.udp_fd = sideglide.native.Sys.udp_open((d.cfg.port + 1u64).to_u16())
+            }
+        } else {
+            return err_resp("Unknown setting: ${k}")
+        }
+        save_cfg(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "set_value" {
+        let k = req.key.clone()
+        if k == "theme" {
+            d.cfg.theme = req.name.clone()
+        } else if k == "device_name" {
+            if !sideglide.core.valid_device_name(req.name.clone()) {
+                return err_resp("Choose a name with 1 to 64 characters.")
+            }
+            d.cfg.device_name = req.name.clone()
+        } else if k == "connection_timeout_ms" {
+            if req.x < 500i64 || req.x > 30000i64 {
+                return err_resp("Connection timeout must be between 500 and 30000 ms.")
+            }
+            d.cfg.connection_timeout_ms = req.x.to_u64()
+        } else if k == "edge_wobble" {
+            if req.x < 0i64 || req.x > 100i64 {
+                return err_resp("Edge sensitivity must be between 0 and 100.")
+            }
+            d.cfg.edge_wobble = req.x.to_u64()
+        } else if k == "manual_device" {
+            // Add or update a computer by manual IP. Pairing still uses its certificate.
+            let addr = req.host.clone()
+            if addr.len() == 0u64 || req.name.len() == 0u64 {
+                return err_resp("Manual entry needs a name and an IP address.")
+            }
+            let dev = sideglide.core.Device {
+                id: req.id.clone()
+                name: req.name.clone()
+                address: addr.clone()
+                port: if req.port > 0u64 { req.port } else { d.cfg.port }
+                x: d.cfg.width
+                y: 0i64
+                width: if req.width > 0i64 { req.width } else { 1920i64 }
+                height: if req.height > 0i64 { req.height } else { 1080i64 }
+            }
+            if dev.id.len() == 0u64 {
+                dev.id = "manual:${addr}"
+            }
+            if sideglide.core.find_device(d.cfg.clone(), dev.id.clone()) is .Some(old) {
+                let o = old
+                o.name = req.name.clone()
+                o.address = addr.clone()
+                o.port = dev.port
+                dev = o
+            }
+            sideglide.core.upsert_device(mut d.cfg, dev)
+        } else {
+            return err_resp("Unknown setting: ${k}")
+        }
+        save_cfg(mut d)
+        return ok_with_status(d.clone())
+    }
+    if cmd == "quit" {
+        d.quit = true
+        return ok_resp()
+    }
+    err_resp("Unknown command: ${cmd}")
+}
+
+fn poll_control(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.Sys, std.sys.Stdio } {
+    if d.ctl_fd < 0 {
+        return
+    }
+    loop {
+        let cfd = sideglide.native.Sys.net_accept(d.ctl_fd, 0)
+        if cfd < 0 {
+            break
+        }
+        let buf = Vec.filled<u8>(8192u64, 0u8)
+        let out = std.bytes.Bytes.new()
+        loop {
+            let n = sideglide.native.Sys.fd_read(cfd, mut buf.slice_mut(0u64, 8192u64), 300)
+            if n <= 0 {
+                break
+            }
+            for i in 0..n.to_u64() {
+                out.push_byte(buf[i])
+            }
+            if n < 8192 {
+                break
+            }
+        }
+        let text = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+        let trimmed = text.trim()
+        let resp = if trimmed.len() == 0u64 {
+            err_resp("Empty request.".clone())
+        } else {
+            handle_request(mut d, trimmed)
+        }
+        let js = std.json.encode(resp)
+        let line = "${js}\n"
+        let b = raw(line)
+        let _ = sideglide.native.Sys.fd_write(cfd, b.view_of())
+        sideglide.native.Sys.fd_close(cfd)
+    }
+}
+
+// ---------- startup and main loop ----------
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, sideglide.native.Sys } {
+    let d = Daemon {}
+    d.cfg = sideglide.core.load_config()
+    let dir = sideglide.core.config_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    d.cert_path = std.path.join(dir, "identity.pem")
+    d.key_path = std.path.join(dir, "identity.key")
+    ensure_config(mut d)
+    let fp_buf = Vec.filled<u8>(65u64, 0u8)
+    let cert = raw(d.cert_path)
+    let key = raw(d.key_path)
+    if sideglide.native.Sys.identity(cert.view_of(), key.view_of(), mut fp_buf.slice_mut(0u64, 65u64)) != 0 {
+        log("sideglide-daemon: cannot create or read the device identity")
+        return 1u8
+    }
+    d.cert_fp = text_of(fp_buf.view_of())
+    let bind_ip = raw(d.cfg.bind_address.clone())
+    d.listen_fd = sideglide.native.Sys.net_listen(bind_ip.view_of(), d.cfg.port.to_u16())
+    if d.listen_fd < 0 {
+        log("sideglide-daemon: cannot listen on port ${d.cfg.port}. Is another copy running?")
+        return 1u8
+    }
+    if d.cfg.discovery {
+        d.udp_fd = sideglide.native.Sys.udp_open((d.cfg.port + 1u64).to_u16())
+    }
+    let run_dir = sideglide.core.runtime_dir()
+    std.sys.Fs.make_dir_all(run_dir) ?? ()
+    let ctl_path = std.path.join(run_dir, "control.sock")
+    let ctl_b = raw(ctl_path)
+    d.ctl_fd = sideglide.native.Sys.unix_listen(ctl_b.view_of())
+    if d.ctl_fd < 0 {
+        log("sideglide-daemon: cannot open the control socket at ${ctl_path}")
+        return 1u8
+    }
+    // Input devices are optional: without permission the daemon still manages devices.
+    if sideglide.native.Sys.input_open_virtual() == 0 {
+        d.virtual_ok = true
+    } else {
+        d.capture_error = "No write access to /dev/uinput. Install the udev rule (see docs/PERMISSIONS.md).".clone()
+    }
+    if sideglide.native.Sys.input_open_capture() > 0 {
+        d.captured = true
+    } else if d.capture_error.len() == 0u64 {
+        d.capture_error = "No read access to /dev/input/event*. Add your user to the input group or install the udev rule.".clone()
+    }
+    d.cur_x = d.cfg.width / 2i64
+    d.cur_y = d.cfg.height / 2i64
+    let start_msg = "sideglide-daemon: listening on ${d.cfg.bind_address}:${d.cfg.port} id=${d.cfg.device_id} capture=${d.captured} virtual=${d.virtual_ok}\n"
+    let sb = raw(start_msg)
+    std.sys.Stdio.write_out(sb.view_of()) ?? ()
+
+    while !d.quit {
+        let now = now_ms()
+        // Incoming TLS connections (non-blocking accept, then blocking handshake with timeouts).
+        let nfd = sideglide.native.Sys.net_accept(d.listen_fd, 0)
+        if nfd >= 0 {
+            serve_incoming(mut d, nfd)
+        }
+        poll_session(mut d)
+        poll_discovery(mut d)
+        poll_input(mut d)
+        poll_control(mut d)
+        if d.cfg.discovery && now >= d.last_announce_ms + 3000u64 {
+            announce(mut d, now)
+        }
+        if d.offer_on && !sideglide.core.offer_active(d.offer, now) {
+            d.offer_on = false
+        }
+        sideglide.native.Sys.sleep_ms(2)
+    }
+    close_session(mut d)
+    if d.captured {
+        sideglide.native.Sys.input_close_capture()
+    }
+    if d.virtual_ok {
+        sideglide.native.Sys.input_close_virtual()
+    }
+    sideglide.native.Sys.fd_close(d.listen_fd)
+    if d.udp_fd >= 0 {
+        sideglide.native.Sys.fd_close(d.udp_fd)
+    }
+    if d.ctl_fd >= 0 {
+        sideglide.native.Sys.fd_close(d.ctl_fd)
+    }
+    std.sys.Fs.write(ctl_path, std.bytes.of_str("")) ?? ()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sideglide.native.Sys } { run() }
+}
