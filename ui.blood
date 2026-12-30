@@ -94,6 +94,84 @@ fn text_of_field(f: ui.TextField) -> str {
 
 // ---------- shared widgets ----------
 
+// Brand palette from assets/sideglide.svg.
+const BRAND_TEAL: ui.Color = ui.Color.srgb(79u8, 195u8, 161u8, 1.0)
+const BRAND_TEAL_DEEP: ui.Color = ui.Color.srgb(43u8, 143u8, 122u8, 1.0)
+const BRAND_AMBER: ui.Color = ui.Color.srgb(240u8, 182u8, 74u8, 1.0)
+const BRAND_SLATE: ui.Color = ui.Color.srgb(23u8, 26u8, 33u8, 1.0)
+const BRAND_LINE: ui.Color = ui.Color.srgb(42u8, 48u8, 60u8, 1.0)
+const BRAND_INK: ui.Color = ui.Color.srgb(244u8, 246u8, 250u8, 1.0)
+
+fn draw_logo(mut c: ui.canvas.Ctx) {
+    // Two screens, one glide arrow, one cursor. Colors and shapes from assets/sideglide.svg.
+    let teal = ui.canvas.StrokeStyle { width: 3.2, ink: BRAND_TEAL, caps: ui.CAP_ROUND }
+    let amber = ui.canvas.StrokeStyle { width: 2.6, ink: BRAND_AMBER, caps: ui.CAP_ROUND }
+    let ink = ui.canvas.StrokeStyle { width: 2.8, ink: BRAND_INK, caps: ui.CAP_ROUND }
+    // Left screen (teal).
+    c.line(ui.canvas.Pt.new(9.0, 12.0), ui.canvas.Pt.new(26.0, 12.0), teal)
+    c.line(ui.canvas.Pt.new(26.0, 12.0), ui.canvas.Pt.new(26.0, 25.0), teal)
+    c.line(ui.canvas.Pt.new(26.0, 25.0), ui.canvas.Pt.new(9.0, 25.0), teal)
+    c.line(ui.canvas.Pt.new(9.0, 25.0), ui.canvas.Pt.new(9.0, 12.0), teal)
+    // Left stand.
+    c.line(ui.canvas.Pt.new(14.5, 29.0), ui.canvas.Pt.new(22.0, 29.0), teal)
+    // Right screen (amber), lower and to the right.
+    c.line(ui.canvas.Pt.new(25.0, 18.5), ui.canvas.Pt.new(42.0, 18.5), amber)
+    c.line(ui.canvas.Pt.new(42.0, 18.5), ui.canvas.Pt.new(42.0, 31.0), amber)
+    c.line(ui.canvas.Pt.new(42.0, 31.0), ui.canvas.Pt.new(25.0, 31.0), amber)
+    c.line(ui.canvas.Pt.new(25.0, 31.0), ui.canvas.Pt.new(25.0, 18.5), amber)
+    // Right stand.
+    c.line(ui.canvas.Pt.new(30.0, 35.0), ui.canvas.Pt.new(37.5, 35.0), amber)
+    // Glide arrow crossing the seam.
+    c.line(ui.canvas.Pt.new(16.0, 20.5), ui.canvas.Pt.new(32.0, 20.5), ink)
+    c.line(ui.canvas.Pt.new(27.0, 16.5), ui.canvas.Pt.new(32.0, 20.5), ink)
+    c.line(ui.canvas.Pt.new(27.0, 24.5), ui.canvas.Pt.new(32.0, 20.5), ink)
+    // Cursor arrow.
+    c.tri_solid(ui.canvas.Pt.new(21.5, 23.0), ui.canvas.Pt.new(21.5, 36.0), ui.canvas.Pt.new(25.0, 32.0), BRAND_INK, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(21.5, 36.0), ui.canvas.Pt.new(25.0, 32.0), ui.canvas.Pt.new(25.0, 36.2), BRAND_INK, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(25.0, 32.0), ui.canvas.Pt.new(29.0, 37.5), ui.canvas.Pt.new(31.0, 36.0), BRAND_INK, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(25.0, 32.0), ui.canvas.Pt.new(31.0, 36.0), ui.canvas.Pt.new(27.5, 30.6), BRAND_INK, 0u32)
+}
+
+fn logo_tile(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {
+        bg: .Some(BRAND_SLATE)
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(BRAND_LINE)
+    })
+    v.canvas_static_styled("logo", ui.Size { w: 48.0, h: 48.0 }, st, |mut c| {
+        draw_logo(mut c)
+    })
+    v.describe_image("Sideglide logo")
+}
+
+fn status_pill(mut v: ui.View<Msg>, running: bool, theme: ui.Theme) {
+    let dot = if running { BRAND_TEAL } else { theme.muted }
+    let bg = if running { BRAND_TEAL.with_alpha(0.14) } else { theme.surface }
+    let border = if running { BRAND_TEAL.with_alpha(0.45) } else { theme.border }
+    let text = if running { BRAND_TEAL } else { theme.muted }
+    let pill = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 999.0
+        corners: .Capsule
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    let label = if running { "Service running".clone() } else { "Service stopped".clone() }
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(text)
+    })
+    v.row("pill", ui.Box { w: .Hug, style: pill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        let dot_st = v.style(ui.Style { bg: .Some(dot), radius: 999.0, corners: .Circle })
+        v.col("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st }, |mut v| {
+            v.decorative()
+        })
+        v.text("svc", label, st)
+    })
+}
+
 fn section_title(mut v: ui.View<Msg>, key: str, title: str, theme: ui.Theme) {
     let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
     v.text(key, title, st)
@@ -162,6 +240,18 @@ fn draw_overview(s: UiState, mut v: ui.View<Msg>) {
             }
         }
     }
+    ui.kit.card(mut v, "steps", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "steps_t", if s.st.peers.len() > 0u64 { "Quick start" } else { "Get started" }, theme)
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+        if s.st.peers.len() == 0u64 {
+            v.text("step1", "1. On the other computer, open Sideglide and create a pairing code.", st)
+            v.text("step2", "2. Open the Devices tab here. Type its IP address and the code, then click Pair.", st)
+            v.text("step3", "3. Move your pointer to the screen edge. It glides onto the other computer.", st)
+        } else {
+            v.text("step1", "2 or more computers are paired. Open the Layout tab to place each screen.", st)
+            v.text("step2", "Move your pointer to a shared screen edge to switch computers.", st)
+        }
+    }
 }
 
 fn draw_layout(s: UiState, mut v: ui.View<Msg>) {
@@ -191,13 +281,13 @@ fn draw_layout(s: UiState, mut v: ui.View<Msg>) {
     let ox: f32 = 10.0
     let oy: f32 = 8.0
     v.canvas("map", ui.Size { w: 660.0, h: 300.0 }) { mut c, _ =>
-        let bg = if s.cfg.theme == "light" { ui.Color.srgb(232u8, 235u8, 240u8, 1.0) } else { ui.Color.srgb(22u8, 24u8, 29u8, 1.0) }
+        let bg = if s.cfg.theme == "light" { ui.Color.srgb(242u8, 245u8, 248u8, 1.0) } else { ui.Color.srgb(13u8, 15u8, 20u8, 1.0) }
         c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(660.0, 0.0), ui.canvas.Pt.new(0.0, 300.0), bg, 0u32)
         c.tri_solid(ui.canvas.Pt.new(660.0, 0.0), ui.canvas.Pt.new(660.0, 300.0), ui.canvas.Pt.new(0.0, 300.0), bg, 0u32)
         // This computer's own screen.
         let self_w = s.cfg.width.to_f32() * scale
         let self_h = s.cfg.height.to_f32() * scale
-        let self_col = if s.cfg.theme == "light" { ui.Color.srgb(150u8, 170u8, 200u8, 1.0) } else { ui.Color.srgb(70u8, 82u8, 100u8, 1.0) }
+        let self_col = if s.cfg.theme == "light" { ui.Color.srgb(160u8, 176u8, 196u8, 1.0) } else { ui.Color.srgb(58u8, 70u8, 88u8, 1.0) }
         draw_rect(mut c, ox, oy, self_w, self_h, self_col)
         for i in 0..s.st.peers.len() {
             let p = s.st.peers[i]
@@ -206,7 +296,7 @@ fn draw_layout(s: UiState, mut v: ui.View<Msg>) {
             let rw = p.width.to_f32() * scale
             let rh = p.height.to_f32() * scale
             let sel = i == s.selected
-            let col = if sel { ui.Color.srgb(232u8, 184u8, 64u8, 1.0) } else if p.connected { ui.Color.srgb(90u8, 200u8, 140u8, 1.0) } else { ui.Color.srgb(120u8, 160u8, 240u8, 1.0) }
+            let col = if sel { BRAND_AMBER } else if p.connected { BRAND_TEAL } else { ui.Color.srgb(120u8, 160u8, 240u8, 1.0) }
             draw_rect(mut c, rx, ry, rw, rh, col)
         }
     }
@@ -258,7 +348,7 @@ fn draw_devices(s: UiState, mut v: ui.View<Msg>) {
             v.row("head_${i}", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 let ns = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
                 v.text("name", p.name.clone(), ns)
-                let chip = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if p.connected { ui.Color.srgb(90u8, 200u8, 140u8, 1.0) } else { theme.muted }) })
+                let chip = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if p.connected { BRAND_TEAL } else { theme.muted }) })
                 v.text("state", if p.connected { "connected".clone() } else { "offline".clone() }, chip)
                 v.space()
                 if p.connected {
@@ -348,15 +438,16 @@ fn draw(s: UiState, mut v: ui.View<Msg>) {
     let kt: ui.tokens.Theme = if s.cfg.theme == "light" { .Light } else { .Dark }
     let root = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(20.0) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.row("head", ui.Box { gap: 10.0, align: .Center, h: .Hug }) { mut v =>
-            let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
-            v.text("title", "Sideglide", title)
-            let sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
-            v.text("sub", "One keyboard and mouse across your computers", sub)
+        v.row("head", ui.Box { gap: 12.0, align: .Center, h: .Hug }) { mut v =>
+            logo_tile(mut v)
+            v.col("brand", ui.Box { gap: 1.0, h: .Hug }, |mut v| {
+                let title = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD), color: .Some(theme.text) })
+                v.text("title", "Sideglide", title)
+                let sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
+                v.text("sub", "One keyboard and mouse across your computers", sub)
+            })
             v.space()
-            let dot = if s.daemon { "Service running".clone() } else { "Service stopped".clone() }
-            let dst = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if s.daemon { theme.accent } else { theme.muted }) })
-            v.text("svc", dot, dst)
+            status_pill(mut v, s.daemon, theme)
         }
         ui.kit.tabs(mut v, "tabs", ["Overview", "Layout", "Devices", "Settings"], s.tab, .Underline, kt, |i| Msg.Tab(i))
         if s.banner.len() > 0u64 {

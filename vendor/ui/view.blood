@@ -3529,30 +3529,30 @@ impl std.Show for ui.Theme {
     }
 }
 
-/// Neutral charcoal dark palette.
+/// Sideglide brand dark palette: deep slate with teal and amber accents.
 @budget(max_heap_allocs: 0)
 pub fn Theme.dark() -> ui.Theme {
     ui.Theme {
-        bg: ui.Color.from_rgb(0x111113u32, 1.0)
-        surface: ui.Color.from_rgb(0x18181bu32, 1.0)
-        border: ui.Color.from_rgb(0x27272au32, 1.0)
-        text: ui.Color.from_rgb(0xf4f4f5u32, 1.0)
-        muted: ui.Color.from_rgb(0xa1a1aau32, 1.0)
-        subtle: ui.Color.from_rgb(0x71717au32, 1.0)
-        accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
+        bg: ui.Color.from_rgb(0x0d0f14u32, 1.0)
+        surface: ui.Color.from_rgb(0x171a21u32, 1.0)
+        border: ui.Color.from_rgb(0x2a303cu32, 1.0)
+        text: ui.Color.from_rgb(0xf4f6fau32, 1.0)
+        muted: ui.Color.from_rgb(0x9aa4b2u32, 1.0)
+        subtle: ui.Color.from_rgb(0x6b7686u32, 1.0)
+        accent: ui.Color.from_rgb(0x2b8f7au32, 1.0)
     }
 }
 
-/// Clean neutral light palette.
+/// Sideglide brand light palette: soft paper with deep teal accent.
 @budget(max_heap_allocs: 0)
 pub fn Theme.light() -> ui.Theme {
     ui.Theme {
-        bg: ui.Color.from_rgb(0xffffffu32, 1.0)
-        surface: ui.Color.from_rgb(0xf4f4f5u32, 1.0)
-        border: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
-        text: ui.Color.from_rgb(0x18181bu32, 1.0)
-        muted: ui.Color.from_rgb(0x52525bu32, 1.0)
-        subtle: ui.Color.from_rgb(0x71717au32, 1.0)
-        accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
+        bg: ui.Color.from_rgb(0xf2f5f8u32, 1.0)
+        surface: ui.Color.from_rgb(0xffffffu32, 1.0)
+        border: ui.Color.from_rgb(0xd9e0eau32, 1.0)
+        text: ui.Color.from_rgb(0x12151cu32, 1.0)
+        muted: ui.Color.from_rgb(0x566173u32, 1.0)
+        subtle: ui.Color.from_rgb(0x7a8494u32, 1.0)
+        accent: ui.Color.from_rgb(0x1f7a68u32, 1.0)
     }
 }
