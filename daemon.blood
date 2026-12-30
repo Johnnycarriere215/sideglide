@@ -273,6 +273,29 @@ fn fill_status(d: Daemon) -> sideglide.control.StatusInfo needs { sideglide.nati
             last_seen_ms: dev.last_seen_ms
         })
     }
+    // Computers seen on the LAN in the last 12 seconds, not yet paired.
+    let found: Vec<sideglide.control.FoundInfo> = []
+    for i in 0..d.discovered.len() {
+        let disc = d.discovered[i]
+        if now > disc.seen_ms && now - disc.seen_ms > 12000u64 {
+            continue
+        }
+        let known = false
+        for j in 0..d.cfg.devices.len() {
+            if d.cfg.devices[j].id == disc.id {
+                known = true
+            }
+        }
+        if !known {
+            found.push(sideglide.control.FoundInfo {
+                id: disc.id.clone()
+                name: disc.name.clone()
+                address: disc.address.clone()
+                port: disc.port
+                fp: disc.fp.clone()
+            })
+        }
+    }
     let active = d.offer_on && sideglide.core.offer_active(d.offer, now)
     sideglide.control.StatusInfo {
         device_id: d.cfg.device_id.clone()
@@ -298,6 +321,7 @@ fn fill_status(d: Daemon) -> sideglide.control.StatusInfo needs { sideglide.nati
         bytes_recv: d.bytes_recv
         reconnects: d.reconnects
         peers: move peers
+        found: move found
     }
 }
 

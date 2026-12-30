@@ -26,6 +26,8 @@ enum Msg {
     ManualHostChange { event: ui.FieldChange }
     ManualAdd
     ClearBanner
+    CopyCode
+    UseHost(u64)
 }
 
 struct UiState {
@@ -45,16 +47,15 @@ struct UiState {
     code_field: ui.TextField = ui.TextField {}
     man_name: ui.TextField = ui.TextField {}
     man_host: ui.TextField = ui.TextField {}
+    auto_host: str = ""
+    timer_on: bool = false
 }
 
 fn load_initial() -> UiState needs { std.sys.Env, std.sys.Fs, sideglide.native.Sys } {
     let s = UiState {}
     s.cfg = sideglide.core.load_config()
     s.name_field = ui.TextField { value: s.cfg.device_name.clone() }
-    if sideglide.control.status() is .Some(st) {
-        s.st = st
-        s.daemon = true
-    }
+    refresh(mut s)
     s
 }
 
@@ -62,6 +63,15 @@ fn refresh(mut s: UiState) needs { std.sys.Env, sideglide.native.Sys } {
     if sideglide.control.status() is .Some(st) {
         s.st = st
         s.daemon = true
+        // Fill the address field with the first computer found on the LAN.
+        if s.st.found.len() > 0u64 {
+            let addr = s.st.found[0].address.clone()
+            let cur = field_text(s.host_field).trim().clone()
+            if cur.len() == 0u64 || cur == "127.0.0.1" || cur == s.auto_host {
+                s.host_field = ui.TextField { value: addr.clone() }
+                s.auto_host = addr
+            }
+        }
     } else {
         s.daemon = false
     }
@@ -212,6 +222,7 @@ fn draw_overview(s: UiState, mut v: ui.View<Msg>) {
                     let code_st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_BOLD), color: .Some(theme.accent) })
                     v.text("pair_code", s.st.pairing_code.clone(), code_st)
                     v.text("pair_left", "${s.st.pairing_remaining_s} s left, single use", st)
+                    ui.kit.button(mut v, "pair_copy", "Copy code", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.CopyCode)
                     ui.kit.button(mut v, "pair_cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost, radius: 8.0 }, kt, Msg.PairCancel)
                 }
             } else {
@@ -362,9 +373,25 @@ fn draw_devices(s: UiState, mut v: ui.View<Msg>) {
             v.text("info", "${p.id}  -  ${p.address}:${p.port}  -  fingerprint ${p.fp}", sub)
         }
     }
+    ui.kit.card(mut v, "foundbox", 16.0, 8.0, 12.0, kt) { mut v =>
+        section_title(mut v, "found_t", "Found on your network", theme)
+        if s.st.found.len() == 0u64 {
+            let _ = muted(mut v, "found_none", "No other computer is announcing yet. Open Sideglide on the other computer. You can also type its address below.", theme)
+        }
+        for i in 0..s.st.found.len() {
+            let f = s.st.found[i]
+            v.row("found_${i}", ui.Box { gap: 10.0, align: .Center, h: .Hug }) { mut v =>
+                let fs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(theme.text) })
+                v.text("fname", f.name.clone(), fs)
+                let _ = muted(mut v, "faddr", "${f.address}:${f.port}", theme)
+                v.space()
+                ui.kit.button(mut v, "use_${i}", "Use this address", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }, kt, Msg.UseHost(i))
+            }
+        }
+    }
     ui.kit.card(mut v, "pairbox", 16.0, 8.0, 12.0, kt) { mut v =>
         section_title(mut v, "join_t", "Pair with another computer", theme)
-        let _ = muted(mut v, "join_hint", "On the other computer press Create pairing code. Then type its address and the code here.", theme)
+        let _ = muted(mut v, "join_hint", "On the other computer press Create pairing code. Then type the code here. The address fills in from your network.", theme)
         ui.kit.field(mut v, "join_host", "Address (IP)", s.host_field, kt, |move c| Msg.HostChange { event: move c })
         ui.kit.field(mut v, "join_code", "Pairing code", s.code_field, kt, |move c| Msg.CodeChange { event: move c })
         ui.kit.button(mut v, "join_btn", "Pair", ui.kit.ButtonStyle { kind: .Primary, radius: 8.0 }, kt, Msg.PairJoin)
@@ -488,9 +515,32 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
     match msg {
         .Tab(i) => { s.tab = i }
         .ClearBanner => { s.banner = "" }
+        .CopyCode => {
+            let code = s.st.pairing_code.clone()
+            if code.len() == 0u64 {
+                s.banner = "There is no pairing code to copy. Create one first.".clone()
+            } else {
+                let cmdline = "printf '%s' '${code}' | wl-copy 2>/dev/null || printf '%s' '${code}' | xclip -selection clipboard 2>/dev/null || printf '%s' '${code}' | xsel -b 2>/dev/null"
+                let copied = try { std.sys.Process.run(std.sys.command("sh -c \"${cmdline}\""))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+                if copied {
+                    s.banner = "Pairing code copied to the clipboard.".clone()
+                } else {
+                    s.banner = "Could not copy. Install wl-clipboard or select the code by hand.".clone()
+                }
+            }
+        }
+        .UseHost(i) => {
+            if i < s.st.found.len() {
+                let addr = s.st.found[i].address.clone()
+                s.host_field = ui.TextField { value: addr.clone() }
+                s.auto_host = addr
+                s.banner = "Address filled in: ${s.auto_host}".clone()
+            }
+        }
         .Refresh => {
             refresh(mut s)
             s.cfg = sideglide.core.load_config()
+            cmds.after(std.time.millis(1000), Msg.Refresh)
         }
         .StartDaemon => {
             let _ = try { std.sys.Process.run(std.sys.command("sh -c \"sideglide-daemon >/dev/null 2>&1 &\""))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
@@ -613,6 +663,11 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
                 call(mut s, sideglide.control.Req { cmd: "set_value", key: "manual_device", name: name, host: host })
             }
         }
+    }
+    // Poll the daemon once a second so codes, countdowns and found computers stay fresh.
+    if !s.timer_on {
+        s.timer_on = true
+        cmds.after(std.time.millis(1000), Msg.Refresh)
     }
     cmds
 }

@@ -23,7 +23,7 @@ fi
 if [ "${1:-}" = "--uninstall" ]; then
     systemctl --user disable --now sideglide.service 2>/dev/null || true
     pkill -x sideglide 2>/dev/null || true
-    pkill -x sideglide-daemon 2>/dev/null || true
+    pkill -f "^$LIB/sideglide-daemon" 2>/dev/null || true
     rm -f "$BIN/sideglide" "$BIN/sideglide-daemon" "$BIN/sideglide-ctl"
     rm -rf "$LIB"
     rm -f "$APPS/sideglide.desktop" "$ICONS/sideglide.png" "$UNITS/sideglide.service"
@@ -50,7 +50,7 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now sideglide.service 2>/dev/null || true
 fi
 pkill -x sideglide 2>/dev/null || true
-pkill -x sideglide-daemon 2>/dev/null || true
+pkill -f "^$LIB/sideglide-daemon" 2>/dev/null || true
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sideglide.XXXXXX")
 cleanup() { rm -rf "$tmp"; }
