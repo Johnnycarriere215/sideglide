@@ -15,20 +15,15 @@ layer for OpenSSL TLS, sockets, evdev capture and uinput injection.
 
 ## Install
 
-**Omarchy or another Arch-based desktop.** Run this in a terminal:
+Run this in a terminal on Linux x86_64:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c06831f/scripts/install-omarchy.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c28b909/scripts/install.sh | sh
 ```
 
-**Other Linux desktops (x86_64).** Run this in a terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c06831f/scripts/install.sh | sh
-```
-
-The links name a commit, not `main`. That way GitHub never serves an old cached
-copy of the script.
+The link names a commit, not `main`. That way GitHub never serves an old cached
+copy of the script. On Arch-based desktops (Omarchy, CachyOS and others) the
+installer also installs the Vulkan packages with pacman.
 
 Then do these steps:
 
@@ -71,7 +66,7 @@ The Omarchy installer also removes old Sideglide files, installs the needed
 packages with pacman, installs the udev rule, and opens the app.
 
 To remove Sideglide later, run
-`curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c06831f/scripts/install.sh | sh -s -- --uninstall`.
+`curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c28b909/scripts/install.sh | sh -s -- --uninstall`.
 The udev rule stays in `/etc/udev/rules.d/`; delete it with sudo if you want it gone.
 
 Sideglide never runs as root. If the app does not open, read the error it prints
@@ -168,9 +163,11 @@ Clipboard sync is listed in Settings as a future item. It is stored but not acti
 ## Pairing
 
 1. On computer A, open Sideglide and click **Create pairing code** (Overview tab).
-   A code like `DQFJ-H3G7-CJPD-BXMX` appears for 120 seconds.
-2. On computer B, open the **Devices** tab. Enter A's IP address and the code,
-   then click **Pair**.
+   A code like `DQFJ-H3G7-CJPD-BXMX` appears for 120 seconds. Click **Copy code**
+   to copy it.
+2. On computer B, open the **Devices** tab. The address fills in from the computer
+   that Sideglide found on your network. If there are more than one, click
+   **Use this address**. Then type the pairing code and click **Pair**.
 3. Both computers save each other with the other's certificate fingerprint. The
    connection stays open and is used for input forwarding. Later connections are
    automatic when the pointer crosses to a paired screen (if **Connect
