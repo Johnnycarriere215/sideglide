@@ -82,10 +82,11 @@ if [ ! -x "$SRC/sideglide-daemon" ] || [ ! -x "$SRC/sideglide" ]; then
     exit 1
 fi
 
-# Install Vulkan packages on Arch-based systems. The app needs a Vulkan adapter.
+# Install runtime packages on Arch-based systems with pacman.
+PKGS="openssl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig vulkan-icd-loader vulkan-intel vulkan-swrast dbus wl-clipboard"
 if command -v pacman >/dev/null 2>&1; then
     missing=""
-    for p in vulkan-icd-loader vulkan-intel vulkan-swrast; do
+    for p in $PKGS; do
         if ! pacman -Qq "$p" >/dev/null 2>&1; then
             missing="$missing $p"
         fi
@@ -93,14 +94,14 @@ if command -v pacman >/dev/null 2>&1; then
     if [ -n "$missing" ]; then
         # shellcheck disable=SC2086
         if command -v sudo >/dev/null 2>&1 && [ -e /dev/tty ]; then
-            echo "Installing Vulkan packages:$missing"
+            echo "Installing packages:$missing"
             # shellcheck disable=SC2086
             sudo pacman -S --needed --noconfirm $missing || {
                 echo "Could not install:$missing"
                 echo "Run this first: sudo pacman -S --needed$missing"
             }
         else
-            echo "Vulkan packages are missing:$missing"
+            echo "Missing packages:$missing"
             echo "Run this first: sudo pacman -S --needed$missing"
         fi
     fi

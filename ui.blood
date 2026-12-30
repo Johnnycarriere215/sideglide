@@ -6,6 +6,8 @@ enum Msg {
     Tab(u64)
     Refresh
     StartDaemon
+    RestartDaemon
+    StopDaemon
     PairStart
     PairCancel
     PairJoin
@@ -230,6 +232,10 @@ fn draw_overview(s: UiState, mut v: ui.View<Msg>) {
                     ui.kit.button(mut v, "pair_start", "Create pairing code", ui.kit.ButtonStyle { kind: .Primary, radius: 8.0 }, kt, Msg.PairStart)
                     ui.kit.button(mut v, "refresh1", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, radius: 8.0 }, kt, Msg.Refresh)
                 }
+            }
+            v.row("svc_actions", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
+                ui.kit.button(mut v, "svc_restart", "Restart service", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }, kt, Msg.RestartDaemon)
+                ui.kit.button(mut v, "svc_stop", "Stop service", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }, kt, Msg.StopDaemon)
             }
         }
     }
@@ -521,7 +527,7 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
                 s.banner = "There is no pairing code to copy. Create one first.".clone()
             } else {
                 let cmdline = "printf '%s' '${code}' | wl-copy 2>/dev/null || printf '%s' '${code}' | xclip -selection clipboard 2>/dev/null || printf '%s' '${code}' | xsel -b 2>/dev/null"
-                let copied = try { std.sys.Process.run(std.sys.command("sh -c \"${cmdline}\""))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+                let copied = try { std.sys.Process.run(std.sys.shell_command(cmdline.clone()))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
                 if copied {
                     s.banner = "Pairing code copied to the clipboard.".clone()
                 } else {
@@ -544,8 +550,30 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             cmds.after(std.time.millis(1000), Msg.Refresh)
         }
         .StartDaemon => {
-            let _ = try { std.sys.Process.run(std.sys.command("systemctl --user start sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
-            s.banner = "Starting the background service...".clone()
+            let ok = try { std.sys.Process.run(std.sys.command("systemctl --user start sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            if ok {
+                s.banner = "Starting the background service...".clone()
+            } else {
+                s.banner = "Could not start the service. Run: systemctl --user start sideglide.service".clone()
+            }
+            refresh(mut s)
+        }
+        .RestartDaemon => {
+            let ok = try { std.sys.Process.run(std.sys.command("systemctl --user restart sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            if ok {
+                s.banner = "Restarting the background service...".clone()
+            } else {
+                s.banner = "Could not restart the service. Run: systemctl --user restart sideglide.service".clone()
+            }
+            refresh(mut s)
+        }
+        .StopDaemon => {
+            let ok = try { std.sys.Process.run(std.sys.command("systemctl --user stop sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            if ok {
+                s.banner = "Background service stopped. Pairing and input forwarding are off.".clone()
+            } else {
+                s.banner = "Could not stop the service. Run: systemctl --user stop sideglide.service".clone()
+            }
             refresh(mut s)
         }
         .PairStart => {
