@@ -170,7 +170,7 @@ EOF
 
 # 5. Check that every shared library can be found before starting.
 if command -v ldd >/dev/null 2>&1; then
-    misslib=$(ldd "$LIB/sideglide" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')
+    misslib=$(LD_LIBRARY_PATH="$LIB" ldd "$LIB/sideglide" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')
     if [ -n "$misslib" ]; then
         echo "Cannot start Sideglide. Missing libraries: $misslib" >&2
         echo "Update your system first: sudo pacman -Syu" >&2
