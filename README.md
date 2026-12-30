@@ -13,6 +13,68 @@ layer for OpenSSL TLS, sockets, evdev capture and uinput injection.
 
 ![Sideglide app window on the Overview tab](assets/ui.png)
 
+## Install
+
+**Omarchy or another Arch-based desktop.** Run this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install-omarchy.sh | sh
+```
+
+**Other Linux desktops (x86_64).** Run this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install.sh | sh
+```
+
+Then do these steps:
+
+1. **Install the input rule (one time, needs sudo).** The Omarchy installer does
+   this for you. On other systems, download
+   [70-sideglide.rules](udev/70-sideglide.rules) and run:
+
+   ```sh
+   sudo install -m 644 70-sideglide.rules /etc/udev/rules.d/70-sideglide.rules
+   sudo udevadm control --reload
+   sudo udevadm trigger
+   ```
+
+   Log out and back in after this step. Without the rule, Sideglide can pair but
+   cannot send your mouse and keyboard.
+2. **Open Sideglide** from your app menu, or run `sideglide` in a terminal.
+3. **Pair your computers.** See [Pairing](#pairing) below.
+
+Check that it works:
+
+```sh
+sideglide-ctl status
+```
+
+You should see `Input capture: true  Virtual input: true`. If
+`~/.local/bin` is not in your `PATH`, log in again or run
+`~/.local/bin/sideglide`.
+
+### What the installer does
+
+It puts everything in `~/.local` (no root for the files) and checks the release
+checksum:
+
+- `~/.local/bin/sideglide`, `sideglide-daemon`, `sideglide-ctl`
+- `~/.local/lib/sideglide/` (binaries and `libwgpu_native.so`)
+- desktop entry and icon
+- `~/.config/systemd/user/sideglide.service` (enabled and started)
+
+The Omarchy installer also removes old Sideglide files, installs the needed
+packages with pacman, installs the udev rule, and opens the app.
+
+To remove Sideglide later, run
+`curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install.sh | sh -s -- --uninstall`.
+The udev rule stays in `/etc/udev/rules.d/`; delete it with sudo if you want it gone.
+
+Sideglide never runs as root. If the app does not open, read the error it prints
+when you run `sideglide` in a terminal. More help: [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
+Arch users can also build from [PKGBUILD](PKGBUILD).
+
 ## Features
 
 - **2 or more computers on one LAN.** TCP port `47820`, TLS 1.2+ through OpenSSL.
@@ -99,57 +161,6 @@ the remote pointer exactly at the entry point with the compositor's own tool
 works, but the entry point is wherever the remote cursor was.
 
 Clipboard sync is listed in Settings as a future item. It is stored but not active.
-
-## Install
-
-Download the latest release and run the installer:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install.sh | sh
-```
-
-On Omarchy (or another Arch-based desktop with pacman), use the Omarchy
-installer. It removes old Sideglide files first, installs the runtime packages
-with pacman, installs the udev rule, then starts the daemon and opens the app:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install-omarchy.sh | sh
-```
-
-The installer puts everything in `~/.local` (no root) and verifies the release
-checksum:
-
-- `~/.local/bin/sideglide`, `sideglide-daemon`, `sideglide-ctl`
-- `~/.local/lib/sideglide/` (binaries and `libwgpu_native.so`)
-- desktop entry and icon
-- `~/.config/systemd/user/sideglide.service` (enabled and started)
-
-### Input permissions (one time, needs sudo)
-
-Sideglide never runs as root. For input forwarding, install the udev rule. It
-gives only the active local seat user access to `/dev/uinput` and
-`/dev/input/event*`:
-
-```sh
-sudo install -m 644 70-sideglide.rules /etc/udev/rules.d/70-sideglide.rules
-sudo udevadm control --reload
-sudo udevadm trigger
-```
-
-Copy `70-sideglide.rules` from the release archive or from
-[udev/70-sideglide.rules](udev/70-sideglide.rules). Then log out and back in.
-Check with:
-
-```sh
-test -w /dev/uinput && echo uinput ok
-test -r /dev/input/event0 && echo input ok
-sideglide-ctl status
-```
-
-Without the rule the app still pairs and manages devices, but it cannot capture
-or inject input. See [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
-
-Arch users can also build from [PKGBUILD](PKGBUILD).
 
 ## Pairing
 
@@ -248,7 +259,7 @@ headers and library, because Blood refuses headers outside an external package r
 | `ui.blood` | Blood native UI |
 | `tests/sg_input_probe.c` | synthetic uinput source and virtual-device watcher for the input test |
 | `scripts/test-loopback.sh`, `scripts/test-input-loopback.sh`, `scripts/bench-loopback.sh` | automated tests and benchmark |
-| `assets/`, `udev/`, `systemd/`, `PKGBUILD`, `scripts/install.sh` | packaging and graphics |
+| `assets/`, `udev/`, `systemd/`, `PKGBUILD`, `scripts/install.sh`, `scripts/install-omarchy.sh` | packaging and graphics |
 
 ## License
 
