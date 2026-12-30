@@ -108,6 +108,14 @@ Download the latest release and run the installer:
 curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install.sh | sh
 ```
 
+On Omarchy (or another Arch-based desktop with pacman), use the Omarchy
+installer. It removes old Sideglide files first, installs the runtime packages
+with pacman, installs the udev rule, then starts the daemon and opens the app:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install-omarchy.sh | sh
+```
+
 The installer puts everything in `~/.local` (no root) and verifies the release
 checksum:
 
