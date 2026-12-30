@@ -22,7 +22,7 @@ UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BASE="https://github.com/$OWNER/$REPO/releases/download/$VERSION"
 ARCHIVE="sideglide-$VERSION-linux-x86_64.tar.gz"
 UDEV_DST="/etc/udev/rules.d/70-sideglide.rules"
-PKGS="openssl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig vulkan-icd-loader dbus"
+PKGS="openssl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig vulkan-icd-loader vulkan-intel vulkan-swrast dbus"
 
 if [ "$(id -u)" = "0" ]; then
     echo "Do not run this as root. Sideglide installs for your user only." >&2
@@ -185,13 +185,17 @@ if [ "${SIDEGLIDE_NO_UDEV:-0}" != "1" ]; then
         rule_same=1
     fi
     if [ "$rule_same" = "0" ]; then
-        if command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
+        if command -v sudo >/dev/null 2>&1 && [ -e /dev/tty ]; then
             echo "Installing udev rule (sudo may ask for your password) ..."
             if sudo install -m 644 "$SRC/70-sideglide.rules" "$UDEV_DST" && \
                sudo udevadm control --reload && sudo udevadm trigger; then
                 echo "udev rule installed. Log out and back in before input forwarding works."
             else
-                echo "Could not install the udev rule. See docs/PERMISSIONS.md." >&2
+                echo ""
+                echo "The udev rule was not installed. Run this once (needs sudo):"
+                echo "  sudo install -m 644 \"$SRC/70-sideglide.rules\" $UDEV_DST"
+                echo "  sudo udevadm control --reload && sudo udevadm trigger"
+                echo "  See docs/PERMISSIONS.md."
             fi
         else
             echo ""
@@ -218,6 +222,17 @@ echo "  CLI:    $BIN/sideglide-ctl status"
 
 # 8. Open the app and check that it stays running.
 if [ "${SIDEGLIDE_NO_LAUNCH:-0}" != "1" ]; then
+    # When run from a shell with no display set (for example over ssh), copy the
+    # session display variables from the systemd user manager.
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] && command -v systemctl >/dev/null 2>&1; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|HYPRLAND_INSTANCE_SIGNATURE|SWAYSOCK) export "$k=$v" ;;
+            esac
+        done <<EOF
+$(systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|HYPRLAND_INSTANCE_SIGNATURE|SWAYSOCK)=' || true)
+EOF
+    fi
     log="${TMPDIR:-/tmp}/sideglide-ui.log"
     if command -v setsid >/dev/null 2>&1; then
         setsid "$BIN/sideglide" >"$log" 2>&1 &
@@ -231,6 +246,17 @@ if [ "${SIDEGLIDE_NO_LAUNCH:-0}" != "1" ]; then
     else
         echo "App did not stay open. Output:" >&2
         cat "$log" >&2 2>/dev/null || true
+        echo "" >&2
+        if grep -q "no Vulkan graphics adapter" "$log" 2>/dev/null; then
+            echo "No Vulkan adapter was found. Install a software Vulkan driver with:" >&2
+            echo "  sudo pacman -S vulkan-swrast" >&2
+            echo "" >&2
+        fi
+        if grep -q "no Wayland" "$log" 2>/dev/null; then
+            echo "No display was found. Open Sideglide from the desktop app menu, or run it" >&2
+            echo "in a terminal inside your desktop session." >&2
+            echo "" >&2
+        fi
         echo "Daemon log:" >&2
         journalctl --user -u sideglide.service -n 15 --no-pager >&2 2>/dev/null || true
         exit 1
