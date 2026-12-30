@@ -111,6 +111,12 @@ int sg_input_open_capture(void) {
             close(fd);
             continue;
         }
+        /* Test hook: one daemon can ignore a named test source device. */
+        const char *ignore = getenv("SIDEGLIDE_IGNORE_INPUT");
+        if (ignore && ignore[0] && strstr(name, ignore)) {
+            close(fd);
+            continue;
+        }
         int kind = 0;
         classify_device(fd, &kind);
         if (kind == 0) {
@@ -273,6 +279,9 @@ void sg_input_close_virtual(void) {
 /* Try to place the remote cursor at (x, y) using the running compositor's own tool.
  * Returns 0 if a command succeeded, -1 otherwise. Relative motion still works after -1. */
 int sg_input_warp(int x, int y) {
+    /* Test hook: relative motion still works when cursor warping is disabled. */
+    const char *no_warp = getenv("SIDEGLIDE_NO_WARP");
+    if (no_warp && no_warp[0] == '1') return -1;
     char cmd[256];
     const char *session = getenv("XDG_SESSION_TYPE");
     const char *hypr = getenv("HYPRLAND_INSTANCE_SIGNATURE");

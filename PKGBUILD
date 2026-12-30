@@ -10,7 +10,7 @@ depends=('openssl' 'dbus' 'wayland' 'xkbcommon' 'freetype2' 'harfbuzz' 'fontconf
 optdepends=('hyprland: cursor warp on Hyprland' 'sway: cursor warp on Sway' 'xdotool: cursor warp on X11')
 source=("https://github.com/Johnnycarriere215/sideglide/releases/download/v$pkgver/sideglide-v$pkgver-linux-x86_64.tar.gz" "sideglide.desktop" "sideglide.service" "70-sideglide.rules")
 noextract=()
-sha256sums=('aab3ba5b4d45fc954eb5fc451c32bbd9b80a8f0ee4e776ebb9c6fdce7221fab8' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('7ea11c3d00202824aed78f02bc598a361c66eb966892c044daf4a96fd7664910' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
     local src="$srcdir/sideglide-v$pkgver"

@@ -841,7 +841,7 @@ fn poll_session(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys
         d.session.next_ping_ms = now + 2000u64
         let _ = send_json(mut d, sideglide.core.FRAME_PING, std.json.encode(InfoMsg { t: now }))
     }
-    let frame = recv_frame(mut d, conn, 5)
+    let frame = recv_frame(mut d, conn, 1)
     if frame is .Some(f) {
         let kind = f.0
         let payload = f.1
@@ -865,7 +865,7 @@ fn poll_session(mut d: Daemon) needs { sideglide.native.Sys, std.sys.Fs, std.sys
             return
         }
     }
-    if d.has_session && now - d.session.last_seen_ms > 10000u64 {
+    if d.has_session && now_ms() > d.session.last_seen_ms + 10000u64 {
         log("sideglide: session timed out")
         close_session(mut d)
     }
@@ -984,7 +984,7 @@ fn poll_input(mut d: Daemon) needs { std.sys.Fs, std.sys.Env, sideglide.native.S
     }
     loop {
         let ev = sideglide.native.RawInput {}
-        let r = sideglide.native.Sys.input_poll(mut ev, 0)
+        let r = sideglide.native.Sys.input_poll(0, mut ev)
         if r != 1 {
             break
         }
@@ -1358,22 +1358,24 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, sideglide.native.
 
     while !d.quit {
         let now = now_ms()
+        // Capture local input first: the kernel evdev queue is small and a
+        // high-rate mouse can overflow it if a session poll runs first.
+        poll_input(mut d)
         // Incoming TLS connections (non-blocking accept, then blocking handshake with timeouts).
         let nfd = sideglide.native.Sys.net_accept(d.listen_fd, 0)
         if nfd >= 0 {
             serve_incoming(mut d, nfd)
         }
+        poll_control(mut d)
         poll_session(mut d)
         poll_discovery(mut d)
-        poll_input(mut d)
-        poll_control(mut d)
         if d.cfg.discovery && now >= d.last_announce_ms + 3000u64 {
             announce(mut d, now)
         }
         if d.offer_on && !sideglide.core.offer_active(d.offer, now) {
             d.offer_on = false
         }
-        sideglide.native.Sys.sleep_ms(2)
+        sideglide.native.Sys.sleep_ms(1)
     }
     close_session(mut d)
     if d.captured {

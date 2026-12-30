@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-29",
+  "machine": "one Linux machine, two daemon processes on 127.0.0.1 TLS loopback",
+  "pair_ms": 12,
+  "reconnect_ms": 11,
+  "ping_rtt_ms_a": 2,
+  "ping_rtt_ms_b": 2,
+  "latency_samples": 60,
+  "latency_min_ms": 5.115,
+  "latency_median_ms": 5.519,
+  "latency_p95_ms": 6.382,
+  "latency_max_ms": 8.013,
+  "latency_mean_ms": 5.634,
+  "rate_tests": [
+    {
+      "target_hz": 100,
+      "attempted": 300,
+      "received": 299,
+      "lost": 1,
+      "seconds": 5.4472,
+      "received_per_s": 54.9,
+      "a_events_sent": 299,
+      "b_events_recv": 299
+    },
+    {
+      "target_hz": 250,
+      "attempted": 300,
+      "received": 300,
+      "lost": 0,
+      "seconds": 1.6676,
+      "received_per_s": 179.9,
+      "a_events_sent": 300,
+      "b_events_recv": 300
+    },
+    {
+      "target_hz": 500,
+      "attempted": 300,
+      "received": 300,
+      "lost": 0,
+      "seconds": 1.1638,
+      "received_per_s": 257.8,
+      "a_events_sent": 300,
+      "b_events_recv": 300
+    },
+    {
+      "target_hz": 1000,
+      "attempted": 300,
+      "received": 300,
+      "lost": 0,
+      "seconds": 0.8717,
+      "received_per_s": 344.2,
+      "a_events_sent": 300,
+      "b_events_recv": 300
+    }
+  ],
+  "highest_lossless_rate_hz": 1000,
+  "bytes_per_event": 15.75,
+  "idle_cpu_percent_a": 1.4,
+  "idle_cpu_percent_b": 1.4,
+  "rss_kb_a": 12608,
+  "rss_kb_b": 13960,
+  "binary_bytes_daemon": 498984,
+  "binary_bytes_ctl": 338864,
+  "binary_bytes_ui": 1852056
+}

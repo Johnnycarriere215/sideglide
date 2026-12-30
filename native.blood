@@ -39,7 +39,7 @@ pub shareable extern service Sys {
     fn input_status() -> i32 = "sg_input_status"
     fn input_open_capture() -> i32 = "sg_input_open_capture"
     fn input_grab(on: i32) = "sg_input_grab"
-    fn input_poll(mut ev: RawInput, timeout_ms: i32) -> i32 = "sg_input_poll"
+    fn input_poll(timeout_ms: i32, mut ev: RawInput) -> i32 = "sg_input_poll"
     fn input_close_capture() = "sg_input_close_capture"
     fn input_open_virtual() -> i32 = "sg_input_open_virtual"
     fn input_emit(kind: u8, code: u16, value: i32) -> i32 = "sg_input_emit"

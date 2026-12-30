@@ -1,61 +1,145 @@
-# Sideglide
+<p align="center">
+  <img src="assets/sideglide.png" alt="Sideglide logo" width="160">
+</p>
 
-Share one keyboard and mouse across your Linux computers. Move the pointer to the
-edge of your screen and it glides onto the computer beside it.
+<h1 align="center">Sideglide</h1>
+
+<p align="center">Share one keyboard and mouse across your Linux computers.<br>
+Move the pointer to the edge of your screen and it glides onto the computer beside it.</p>
 
 Sideglide is a native Linux alternative to Microsoft Mouse Without Borders.
 It is written in [Blood](https://github.com/anomalyco/blood), with a small C
 layer for OpenSSL TLS, sockets, evdev capture and uinput injection.
 
-![Sideglide logo](assets/sideglide.png)
+![Sideglide app window on the Overview tab](assets/ui.png)
 
 ## Features
 
-- 2 or more computers on one LAN, TCP port `47820` with TLS 1.2+ (OpenSSL)
-- Each computer has its own self-signed certificate (ECDSA P-256). After pairing,
-  both sides pin the peer certificate SHA-256 fingerprint. IP addresses are never
-  used as identity.
-- One-time pairing code: 80 bits from the OS random generator, 16 characters in
-  four groups, 120 second expiry, single use, 5 bad tries maximum. The code is
+- **2 or more computers on one LAN.** TCP port `47820`, TLS 1.2+ through OpenSSL.
+- **Certificate pinning.** Each computer creates its own self-signed ECDSA P-256
+  certificate. After pairing, both sides pin the peer certificate SHA-256
+  fingerprint. IP addresses are never used as identity.
+- **One-time pairing code.** 80 bits from the OS random generator, 16 characters
+  in four groups, 120 second expiry, single use, 5 bad tries maximum. The code is
   never sent over the network; both sides prove it with HMAC-SHA-256 bound to both
   certificate fingerprints.
-- LAN discovery (UDP broadcast) for presence, plus manual IP entry.
-- Mouse motion, left/right/middle and extra buttons, wheel, keyboard keys and
-  modifiers. Resolutions may differ.
-- Visual layout editor: drag each computer's screen to place it. Touching screens
-  share that edge. Entry position scales with the neighbor's resolution.
-- Release-all on disconnect or failure, so no key or button stays stuck.
-- Background daemon, systemd user service, autostart toggle, native desktop app
-  with dark and light themes.
-- Overview, Layout, Devices and Settings sections. All settings are stored in
+- **LAN discovery (UDP broadcast)** for presence, plus manual IP entry.
+- **Input forwarding.** Mouse motion, left/right/middle and extra buttons, wheel,
+  keyboard keys and modifiers. Screen resolutions may differ.
+- **Layout editor.** Drag each computer's screen to place it. Touching screens
+  share that edge, and entry position scales with the neighbor's resolution.
+- **Release-all on disconnect or failure**, so no key or button stays stuck.
+- **Background daemon** with a systemd user service, autostart toggle, and a
+  native desktop app with dark and light themes.
+- **Overview, Layout, Devices and Settings** tabs. Settings are stored in
   `$XDG_CONFIG_HOME/sideglide/config.json`.
+
+## Performance (measured)
+
+All numbers below are real measurements from `scripts/bench-loopback.sh` on one
+Linux machine: two daemon processes on `127.0.0.1`, real TLS, real evdev/uinput,
+a synthetic uinput test source and a watcher on the peer's virtual device. The
+raw data is in [docs/bench-results.json](docs/bench-results.json).
+
+![Loopback timings](assets/perf-latency.svg)
+
+| Measurement | Result |
+|---|---|
+| Pairing (TLS handshake + HMAC proof + config save) | 12 ms |
+| Reconnect with pinned certificate | 11 ms |
+| Ping round trip (daemon status `rtt_ms`) | 2 ms |
+| Key event latency, 60 samples | min 5.1 ms, median 5.5 ms, mean 5.6 ms, p95 6.4 ms, max 8.0 ms |
+| Wire size per key event | 15.75 bytes |
+| Idle CPU per daemon (over 5 s) | 1.4 % |
+| Memory per daemon (RSS) | 12.3 MiB (A), 13.6 MiB (B) |
+| Binary size | daemon 487 KiB, ctl 331 KiB, UI 1.77 MiB |
+
+![Event delivery at mouse-like rates](assets/perf-throughput.svg)
+
+The latency test measures one key press from the test source to the peer's
+virtual device: source uinput → daemon A evdev capture → TLS → daemon B uinput →
+watcher. It includes the test harness overhead and scheduling on one machine.
+
+Throughput test: 300 key events per rate, paced by the sender like a mouse report
+rate:
+
+| Target rate | Events received at B | Lost |
+|---|---|---|
+| 100 Hz | 299 / 300 | 1 |
+| 250 Hz | 300 / 300 | 0 |
+| 500 Hz | 300 / 300 | 0 |
+| 1000 Hz | 300 / 300 | 0 |
+
+At 100 Hz one event of 300 did not reach daemon A's event counter in each run;
+the cause was not identified. At 250, 500 and 1000 Hz all events arrived.
+
+**These are loopback numbers on one machine.** Two physical computers will add
+network latency and real hardware interrupt load, which were not measured here.
+The benchmark also showed one real bug that was fixed: the daemon used to wait
+up to 5 ms in a session poll before reading input, which lost events from a
+fast input stream. Local input is now polled first and idle waits are shorter.
+
+## How it works
+
+![Sideglide architecture](assets/architecture.svg)
+
+Each computer runs `sideglide-daemon`. The daemon:
+
+1. Reads local mouse and keyboard events from `/dev/input/event*` (evdev) and
+   forwards them over the pinned TLS session.
+2. Writes events from the peer into one virtual device named
+   `Sideglide Virtual Input` through `/dev/uinput`.
+3. Uses the layout map to decide when the pointer crosses a screen edge, and
+   sends the entry point (warp) to the peer.
+4. Releases every held key and button when control returns or the session ends.
+
+It does not need a compositor plugin. On Hyprland, Sway and X11 it can also place
+the remote pointer exactly at the entry point with the compositor's own tool
+(`hyprctl`, `swaymsg`, `xdotool`). Without a warp tool, relative motion still
+works, but the entry point is wherever the remote cursor was.
+
+Clipboard sync is listed in Settings as a future item. It is stored but not active.
 
 ## Install
 
-Download the release and run the installer:
+Download the latest release and run the installer:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/main/scripts/install.sh | sh
 ```
 
-The installer puts everything in `~/.local` (no sudo):
+The installer puts everything in `~/.local` (no root) and verifies the release
+checksum:
 
 - `~/.local/bin/sideglide`, `sideglide-daemon`, `sideglide-ctl`
 - `~/.local/lib/sideglide/` (binaries and `libwgpu_native.so`)
 - desktop entry and icon
 - `~/.config/systemd/user/sideglide.service` (enabled and started)
 
-For input forwarding, install the udev rule once (it gives only the seat user
-access to `/dev/uinput` and `/dev/input/event*`):
+### Input permissions (one time, needs sudo)
+
+Sideglide never runs as root. For input forwarding, install the udev rule. It
+gives only the active local seat user access to `/dev/uinput` and
+`/dev/input/event*`:
 
 ```sh
-sudo install -m 644 /dev/null /etc/udev/rules.d/70-sideglide.rules   # or copy the file from the release
+sudo install -m 644 70-sideglide.rules /etc/udev/rules.d/70-sideglide.rules
+sudo udevadm control --reload
+sudo udevadm trigger
 ```
 
-Then copy `70-sideglide.rules` from the release or repository into
-`/etc/udev/rules.d/`, run `sudo udevadm control --reload && sudo udevadm trigger`,
-and log out and back in. Without the rule the app still pairs and manages devices,
-but it cannot capture or inject input. See [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
+Copy `70-sideglide.rules` from the release archive or from
+[udev/70-sideglide.rules](udev/70-sideglide.rules). Then log out and back in.
+Check with:
+
+```sh
+test -w /dev/uinput && echo uinput ok
+test -r /dev/input/event0 && echo input ok
+sideglide-ctl status
+```
+
+Without the rule the app still pairs and manages devices, but it cannot capture
+or inject input. See [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
 Arch users can also build from [PKGBUILD](PKGBUILD).
 
@@ -65,52 +149,86 @@ Arch users can also build from [PKGBUILD](PKGBUILD).
    A code like `DQFJ-H3G7-CJPD-BXMX` appears for 120 seconds.
 2. On computer B, open the **Devices** tab. Enter A's IP address and the code,
    then click **Pair**.
-3. Both computers save each other. The connection stays open and is used for
-   input forwarding. Later connections are automatic when the pointer crosses
-   to a paired screen (if **Connect automatically** is on).
+3. Both computers save each other with the other's certificate fingerprint. The
+   connection stays open and is used for input forwarding. Later connections are
+   automatic when the pointer crosses to a paired screen (if **Connect
+   automatically** is on).
 
-Check status from a terminal with `sideglide-ctl status`.
+From a terminal:
 
-## How input works
+```sh
+sideglide-ctl pair-start
+sideglide-ctl pair-join 192.168.1.20 ABCD-EFGH-IJKL-MNOP
+sideglide-ctl status
+sideglide-ctl disconnect
+sideglide-ctl forget machine-a
+```
 
-The daemon reads `/dev/input/event*` (evdev) and writes a virtual mouse/keyboard
-through `/dev/uinput`. It does not need a compositor plugin. On Hyprland, Sway and
-X11 it can also place the remote pointer exactly at the entry point with the
-compositor's own tool (`hyprctl`, `swaymsg`, `xdotool`); otherwise relative motion
-still works but the entry point is wherever the remote cursor was.
+Full command list: `sideglide-ctl help`.
 
-Clipboard sync is listed in Settings as a future item. It is stored but not active.
+## Testing
 
-## Limitations (honest list)
+All tests were run on one CachyOS/Arch Linux machine (x86_64). See
+[docs/TESTING.md](docs/TESTING.md) for exact steps and results.
 
-- Tested on two daemon instances on one CachyOS/Arch machine (loopback TLS):
-  pairing, bad-code rejection, fingerprint pinning, reconnect, config save,
-  handshake state. Real two-machine input forwarding and discovery broadcast were
-  not tested on separate physical computers in this environment.
-- evdev capture could not be tested here because the build user was not in the
-  `input` group and had no udev rule. `/dev/uinput` injection opened successfully.
-- No tray icon yet. The daemon runs as a user service; the app is a normal window.
-- Clipboard sync, file sync and remote desktop are out of scope.
-- Wayland compositors without a cursor-warp tool get relative motion only.
+| Test | Command | Result |
+|---|---|---|
+| Core unit tests (pairing, framing, layout math, release-all, config) | `blood test sideglide.core` | 10 / 10 pass |
+| Two-daemon loopback (pairing, bad code, cert pin, reconnect after peer restart, disconnect, forget) | `scripts/test-loopback.sh` | 26 / 26 pass |
+| Real input forwarding with udev rule (synthetic uinput source, TLS, virtual device, release on disconnect) | `scripts/test-input-loopback.sh` | 22 / 22 pass |
+| Loopback benchmark (latency, rates, CPU, memory, binary size) | `scripts/bench-loopback.sh` | results above |
+
+The input test briefly grabs the real input devices for about 1–2 seconds and
+presses only unused keys (`F13`) and an extra mouse button (`BTN_SIDE`). Cursor
+warping is disabled for the test receiver with `SIDEGLIDE_NO_WARP=1`.
+
+### What was not tested
+
+- **Two physical computers on a LAN**, and UDP discovery broadcast between them.
+  Discovery was disabled in the automated tests.
+- **Cursor warp under a compositor** during a live transfer. Relative motion was
+  tested with warping disabled.
+- **Real physical mouse and keyboard forwarding.** The test used a synthetic
+  uinput device as the source. Real `/dev/input/event*` capture opened and status
+  reported `capture=true virtual=true`, and real input devices were grabbed, but
+  no physical mouse or keyboard events were forwarded in these tests.
+- **Layout, Devices and Settings UI tabs.** The app window was opened on Hyprland
+  and the Overview tab was checked by screenshot. The other tabs were not clicked
+  through.
+- **Tray icon.** Not implemented. The daemon runs as a user service and the app
+  is a normal window.
+- **PKGBUILD build** with `makepkg` was not run.
+
+Out of scope: clipboard sync, file sync and remote desktop. Wayland compositors
+without a cursor-warp tool get relative motion only.
 
 ## Development
 
 Build prerequisites (Arch): `clang`, `openssl`, `dbus`, `wayland`, `xkbcommon`,
-`freetype2`, `harfbuzz`, `fontconfig`, `vulkan`, and Blood 0.0.26 at `~/.local/blood`.
+`freetype2`, `harfbuzz`, `fontconfig`, `vulkan`, and Blood 0.0.26 at
+`~/.local/blood`.
 
 ```sh
 export PATH="$HOME/.local/blood:$PATH"
 blood check
-blood test
-BLOOD_CC=/path/to/wgpu-clang blood build sideglide.ui.main -o build/sideglide
+blood test sideglide.core
 blood build sideglide.daemon.main -o build/sideglide-daemon
 blood build sideglide.ctl.main -o build/sideglide-ctl
+BLOOD_CC=/path/to/wgpu-clang blood build sideglide.ui.main -o build/sideglide
+```
+
+Then run the tests:
+
+```sh
+scripts/test-loopback.sh
+scripts/test-input-loopback.sh   # needs the udev rule
+scripts/bench-loopback.sh        # needs the udev rule
 ```
 
 `vendor/` holds the Blood `ui` toolkit and its local packages, with wgpu-native
 headers and library, because Blood refuses headers outside an external package root.
 
-Layout of the code:
+### Layout of the code
 
 | Path | Role |
 |---|---|
@@ -120,9 +238,9 @@ Layout of the code:
 | `daemon.blood` | discovery, pairing, sessions, forwarding, control socket |
 | `control.blood`, `ctl.blood` | control protocol client and CLI |
 | `ui.blood` | Blood native UI |
-| `assets/`, `udev/`, `systemd/`, `PKGBUILD`, `scripts/install.sh` | packaging |
-
-See [docs/TESTING.md](docs/TESTING.md) for what was tested and how.
+| `tests/sg_input_probe.c` | synthetic uinput source and virtual-device watcher for the input test |
+| `scripts/test-loopback.sh`, `scripts/test-input-loopback.sh`, `scripts/bench-loopback.sh` | automated tests and benchmark |
+| `assets/`, `udev/`, `systemd/`, `PKGBUILD`, `scripts/install.sh` | packaging and graphics |
 
 ## License
 

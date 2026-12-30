@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" font-family="system-ui, sans-serif">
+  <rect width="960" height="420" fill="#0f1420"/>
+  <text x="24" y="36" fill="#e8eefc" font-size="22" font-weight="700">Sideglide architecture</text>
+  <text x="24" y="58" fill="#8fa3c8" font-size="13">Each computer runs one daemon. Input travels over one pinned TLS connection.</text>
+  <rect x="30" y="90" width="370" height="280" rx="14" fill="#172033" stroke="#2b3a5a"/>
+  <text x="50" y="122" fill="#e8eefc" font-size="17" font-weight="700">Computer A (daemon A)</text>
+  <rect x="55" y="145" width="150" height="56" rx="8" fill="#22314f"/>
+  <text x="130" y="170" fill="#c7d4ee" font-size="13" text-anchor="middle">Mouse / keyboard</text>
+  <text x="130" y="188" fill="#8fa3c8" font-size="12" text-anchor="middle">/dev/input/event*</text>
+  <rect x="230" y="145" width="145" height="56" rx="8" fill="#2a3f6b"/>
+  <text x="302" y="170" fill="#e8eefc" font-size="13" text-anchor="middle">evdev capture</text>
+  <text x="302" y="188" fill="#8fa3c8" font-size="12" text-anchor="middle">sg_input.c</text>
+  <rect x="55" y="230" width="150" height="56" rx="8" fill="#22314f"/>
+  <text x="130" y="255" fill="#c7d4ee" font-size="13" text-anchor="middle">Virtual input</text>
+  <text x="130" y="273" fill="#8fa3c8" font-size="12" text-anchor="middle">/dev/uinput</text>
+  <rect x="230" y="230" width="145" height="56" rx="8" fill="#2a3f6b"/>
+  <text x="302" y="255" fill="#e8eefc" font-size="13" text-anchor="middle">uinput inject</text>
+  <text x="302" y="273" fill="#8fa3c8" font-size="12" text-anchor="middle">sg_input.c</text>
+  <rect x="55" y="315" width="320" height="38" rx="8" fill="#1d2b45"/>
+  <text x="215" y="339" fill="#c7d4ee" font-size="13" text-anchor="middle">Blood: pairing, layout, release-all, sessions</text>
+  <path d="M205 173 H230" stroke="#4da3ff" stroke-width="2"/>
+  <path d="M205 258 H230" stroke="#4da3ff" stroke-width="2"/>
+  <rect x="560" y="90" width="370" height="280" rx="14" fill="#172033" stroke="#2b3a5a"/>
+  <text x="580" y="122" fill="#e8eefc" font-size="17" font-weight="700">Computer B (daemon B)</text>
+  <rect x="585" y="145" width="145" height="56" rx="8" fill="#2a3f6b"/>
+  <text x="657" y="170" fill="#e8eefc" font-size="13" text-anchor="middle">TLS receive</text>
+  <text x="657" y="188" fill="#8fa3c8" font-size="12" text-anchor="middle">OpenSSL shim</text>
+  <rect x="755" y="145" width="150" height="56" rx="8" fill="#22314f"/>
+  <text x="830" y="170" fill="#c7d4ee" font-size="13" text-anchor="middle">Virtual input</text>
+  <text x="830" y="188" fill="#8fa3c8" font-size="12" text-anchor="middle">/dev/uinput</text>
+  <rect x="585" y="230" width="145" height="56" rx="8" fill="#2a3f6b"/>
+  <text x="657" y="255" fill="#e8eefc" font-size="13" text-anchor="middle">evdev capture</text>
+  <text x="657" y="273" fill="#8fa3c8" font-size="12" text-anchor="middle">sg_input.c</text>
+  <rect x="755" y="230" width="150" height="56" rx="8" fill="#22314f"/>
+  <text x="830" y="255" fill="#c7d4ee" font-size="13" text-anchor="middle">Mouse / keyboard</text>
+  <text x="830" y="273" fill="#8fa3c8" font-size="12" text-anchor="middle">/dev/input/event*</text>
+  <rect x="585" y="315" width="320" height="38" rx="8" fill="#1d2b45"/>
+  <text x="745" y="339" fill="#c7d4ee" font-size="13" text-anchor="middle">Blood: pairing, layout, release-all, sessions</text>
+  <path d="M730 173 H755" stroke="#4da3ff" stroke-width="2"/>
+  <path d="M730 258 H755" stroke="#4da3ff" stroke-width="2"/>
+  <rect x="415" y="160" width="130" height="64" rx="10" fill="#1f6feb"/>
+  <text x="480" y="187" fill="#ffffff" font-size="14" font-weight="700" text-anchor="middle">TLS 1.2+</text>
+  <text x="480" y="207" fill="#dbeafe" font-size="12" text-anchor="middle">pinned cert, HMAC pair</text>
+  <path d="M400 180 H415" stroke="#4da3ff" stroke-width="2"/>
+  <path d="M545 180 H560" stroke="#4da3ff" stroke-width="2"/>
+  <text x="480" y="130" fill="#8fa3c8" font-size="12" text-anchor="middle">TCP 47820</text>
+</svg>

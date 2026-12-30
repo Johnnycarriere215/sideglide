@@ -20,6 +20,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,12 @@
 #include <openssl/x509v3.h>
 
 #define SG_IO_TIMEOUT_MS 5000
+
+/* A peer can close its socket between our recv and our reply write. Without
+ * this, that write raises SIGPIPE and ends the daemon process. */
+__attribute__((constructor)) static void sg_ignore_sigpipe(void) {
+    signal(SIGPIPE, SIG_IGN);
+}
 
 /* ---------- small helpers ---------- */
 
@@ -446,6 +453,14 @@ void sg_tls_close(uint64_t handle) {
     sg_conn *c = (sg_conn *)(uintptr_t)handle;
     if (!c) return;
     if (c->ssl) {
+        /* Best-effort close_notify with a short bound so close never stalls the daemon loop. */
+        if (c->fd >= 0) {
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 100000;
+            setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(c->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
         SSL_shutdown(c->ssl);
         SSL_free(c->ssl);
     }
