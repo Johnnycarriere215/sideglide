@@ -67,7 +67,7 @@ fn refresh(mut s: UiState) needs { std.sys.Env, sideglide.native.Sys } {
         if s.st.found.len() > 0u64 {
             let addr = s.st.found[0].address.clone()
             let cur = field_text(s.host_field).trim().clone()
-            if cur.len() == 0u64 || cur == "127.0.0.1" || cur == s.auto_host {
+            if (cur.len() == 0u64 || cur == "127.0.0.1" || cur == s.auto_host) && cur != addr {
                 s.host_field = ui.TextField { value: addr.clone() }
                 s.auto_host = addr
             }
@@ -256,10 +256,10 @@ fn draw_overview(s: UiState, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(theme.muted) })
         if s.st.peers.len() == 0u64 {
             v.text("step1", "1. On the other computer, open Sideglide and create a pairing code.", st)
-            v.text("step2", "2. Open the Devices tab here. Type its IP address and the code, then click Pair.", st)
+            v.text("step2", "2. Open the Devices tab here. The address fills in from your network. Type the code, then click Pair.", st)
             v.text("step3", "3. Move your pointer to the screen edge. It glides onto the other computer.", st)
         } else {
-            v.text("step1", "2 or more computers are paired. Open the Layout tab to place each screen.", st)
+            v.text("step1", "Paired computers: ${s.st.peers.len()}. Open the Layout tab to place each screen.", st)
             v.text("step2", "Move your pointer to a shared screen edge to switch computers.", st)
         }
     }
@@ -533,8 +533,9 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             if i < s.st.found.len() {
                 let addr = s.st.found[i].address.clone()
                 s.host_field = ui.TextField { value: addr.clone() }
-                s.auto_host = addr
-                s.banner = "Address filled in: ${s.auto_host}".clone()
+                // Keep this choice: clear the auto-fill marker so a refresh does not overwrite it.
+                s.auto_host = ""
+                s.banner = "Address filled in: ${addr}".clone()
             }
         }
         .Refresh => {
@@ -543,7 +544,7 @@ fn on(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             cmds.after(std.time.millis(1000), Msg.Refresh)
         }
         .StartDaemon => {
-            let _ = try { std.sys.Process.run(std.sys.command("sh -c \"sideglide-daemon >/dev/null 2>&1 &\""))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            let _ = try { std.sys.Process.run(std.sys.command("systemctl --user start sideglide.service"))?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
             s.banner = "Starting the background service...".clone()
             refresh(mut s)
         }

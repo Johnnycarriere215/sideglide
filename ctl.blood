@@ -26,6 +26,13 @@ fn print_status(st: sideglide.control.StatusInfo) needs { std.sys.Stdio } {
         let p = st.peers[i]
         out("  - ${p.name} [${p.id}] ${p.address}:${p.port} connected=${p.connected} pos=(${p.x},${p.y}) ${p.width}x${p.height}\n")
     }
+    if st.found.len() > 0u64 {
+        out("Found on network: ${st.found.len()}\n")
+        for i in 0..st.found.len() {
+            let f = st.found[i]
+            out("  - ${f.name} [${f.id}] ${f.address}:${f.port}\n")
+        }
+    }
 }
 
 fn show_resp(r: sideglide.control.Resp, json: bool) needs { std.sys.Stdio, sideglide.native.Sys } {
