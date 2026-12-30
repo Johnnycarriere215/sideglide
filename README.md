@@ -18,7 +18,7 @@ layer for OpenSSL TLS, sockets, evdev capture and uinput injection.
 Run this in a terminal on Linux x86_64:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c28b909/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/0ceb7db/scripts/install.sh | sh
 ```
 
 The link names a commit, not `main`. That way GitHub never serves an old cached
@@ -66,7 +66,7 @@ The Omarchy installer also removes old Sideglide files, installs the needed
 packages with pacman, installs the udev rule, and opens the app.
 
 To remove Sideglide later, run
-`curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/c28b909/scripts/install.sh | sh -s -- --uninstall`.
+`curl -fsSL https://raw.githubusercontent.com/Johnnycarriere215/sideglide/0ceb7db/scripts/install.sh | sh -s -- --uninstall`.
 The udev rule stays in `/etc/udev/rules.d/`; delete it with sudo if you want it gone.
 
 Sideglide never runs as root. If the app does not open, read the error it prints
