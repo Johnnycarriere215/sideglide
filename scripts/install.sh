@@ -22,6 +22,8 @@ fi
 
 if [ "${1:-}" = "--uninstall" ]; then
     systemctl --user disable --now sideglide.service 2>/dev/null || true
+    pkill -x sideglide 2>/dev/null || true
+    pkill -x sideglide-daemon 2>/dev/null || true
     rm -f "$BIN/sideglide" "$BIN/sideglide-daemon" "$BIN/sideglide-ctl"
     rm -rf "$LIB"
     rm -f "$APPS/sideglide.desktop" "$ICONS/sideglide.png" "$UNITS/sideglide.service"
@@ -42,6 +44,13 @@ if [ "$uname_s" != "Linux x86_64" ]; then
     echo "This installer supports Linux x86_64 only (found: $uname_s)." >&2
     exit 1
 fi
+
+# Stop a running copy first so the files can be replaced.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now sideglide.service 2>/dev/null || true
+fi
+pkill -x sideglide 2>/dev/null || true
+pkill -x sideglide-daemon 2>/dev/null || true
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sideglide.XXXXXX")
 cleanup() { rm -rf "$tmp"; }
@@ -71,6 +80,30 @@ SRC="$tmp/sideglide-$VERSION"
 if [ ! -x "$SRC/sideglide-daemon" ] || [ ! -x "$SRC/sideglide" ]; then
     echo "Archive layout is not what the installer expects." >&2
     exit 1
+fi
+
+# Install Vulkan packages on Arch-based systems. The app needs a Vulkan adapter.
+if command -v pacman >/dev/null 2>&1; then
+    missing=""
+    for p in vulkan-icd-loader vulkan-intel vulkan-swrast; do
+        if ! pacman -Qq "$p" >/dev/null 2>&1; then
+            missing="$missing $p"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        # shellcheck disable=SC2086
+        if command -v sudo >/dev/null 2>&1 && [ -e /dev/tty ]; then
+            echo "Installing Vulkan packages:$missing"
+            # shellcheck disable=SC2086
+            sudo pacman -S --needed --noconfirm $missing || {
+                echo "Could not install:$missing"
+                echo "Run this first: sudo pacman -S --needed$missing"
+            }
+        else
+            echo "Vulkan packages are missing:$missing"
+            echo "Run this first: sudo pacman -S --needed$missing"
+        fi
+    fi
 fi
 
 mkdir -p "$BIN" "$LIB" "$APPS" "$ICONS" "$UNITS"
@@ -112,14 +145,27 @@ Type=simple
 ExecStart=$LIB/sideglide-daemon
 Restart=on-failure
 RestartSec=2
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 
 [Install]
 WantedBy=graphical-session.target
 EOF
 
+# Check that every shared library can be found before starting.
+if command -v ldd >/dev/null 2>&1; then
+    misslib=$(LD_LIBRARY_PATH="$LIB" ldd "$LIB/sideglide" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')
+    if [ -n "$misslib" ]; then
+        echo "Cannot start Sideglide. Missing libraries: $misslib" >&2
+        echo "Update your system first: sudo pacman -Syu" >&2
+        exit 1
+    fi
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload 2>/dev/null || true
     systemctl --user enable --now sideglide.service 2>/dev/null || true
+    systemctl --user restart sideglide.service 2>/dev/null || true
 fi
 
 echo ""
@@ -127,12 +173,71 @@ echo "Sideglide installed to $PREFIX"
 echo "  App:    $BIN/sideglide"
 echo "  Daemon: $BIN/sideglide-daemon (systemd user service: sideglide.service)"
 echo "  CLI:    $BIN/sideglide-ctl status"
-if [ "${1:-}" != "--skip-udev" ]; then
-    echo ""
-    echo "Input forwarding needs a udev rule (one time, needs sudo):"
-    echo "  sudo install -m 644 \"$SRC/70-sideglide.rules\" /etc/udev/rules.d/70-sideglide.rules"
-    echo "  sudo udevadm control --reload && sudo udevadm trigger"
-    echo "  Then log out and back in. See docs/PERMISSIONS.md."
+
+if [ "${SIDEGLIDE_NO_UDEV:-0}" != "1" ] && [ "${1:-}" != "--skip-udev" ]; then
+    rule_dst="/etc/udev/rules.d/70-sideglide.rules"
+    if [ -f "$rule_dst" ] && cmp -s "$SRC/70-sideglide.rules" "$rule_dst"; then
+        :
+    elif command -v sudo >/dev/null 2>&1 && [ -e /dev/tty ]; then
+        echo ""
+        echo "Installing the udev rule (sudo may ask for your password) ..."
+        if sudo install -m 644 "$SRC/70-sideglide.rules" "$rule_dst" && \
+           sudo udevadm control --reload && sudo udevadm trigger; then
+            echo "udev rule installed. Log out and back in before input forwarding works."
+        else
+            echo "Could not install the udev rule. See docs/PERMISSIONS.md." >&2
+        fi
+    else
+        echo ""
+        echo "Input forwarding needs a udev rule (one time, needs sudo):"
+        echo "  sudo install -m 644 \"$SRC/70-sideglide.rules\" $rule_dst"
+        echo "  sudo udevadm control --reload && sudo udevadm trigger"
+        echo "  Then log out and back in. See docs/PERMISSIONS.md."
+    fi
+fi
+
+# Open the app and check that it stays running.
+if [ "${SIDEGLIDE_NO_LAUNCH:-0}" != "1" ]; then
+    # Copy the session display variables when the shell has none (for example over ssh).
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] && command -v systemctl >/dev/null 2>&1; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|HYPRLAND_INSTANCE_SIGNATURE|SWAYSOCK) export "$k=$v" ;;
+            esac
+        done <<EOF
+$(systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|HYPRLAND_INSTANCE_SIGNATURE|SWAYSOCK)=' || true)
+EOF
+    fi
+    log="${TMPDIR:-/tmp}/sideglide-ui.log"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$BIN/sideglide" >"$log" 2>&1 &
+    else
+        "$BIN/sideglide" >"$log" 2>&1 &
+    fi
+    ui_pid=$!
+    sleep 3
+    if kill -0 "$ui_pid" 2>/dev/null; then
+        echo "App is running (pid $ui_pid)."
+    else
+        echo "App did not stay open. Output:" >&2
+        cat "$log" >&2 2>/dev/null || true
+        echo "" >&2
+        if grep -q "no Vulkan graphics adapter" "$log" 2>/dev/null; then
+            echo "No Vulkan adapter was found. Install a Vulkan driver." >&2
+            if command -v pacman >/dev/null 2>&1; then
+                echo "  sudo pacman -S vulkan-intel vulkan-swrast" >&2
+            fi
+            echo "" >&2
+        fi
+        if grep -q "no Wayland" "$log" 2>/dev/null; then
+            echo "No display was found. Open Sideglide from the desktop app menu, or run it" >&2
+            echo "in a terminal inside your desktop session." >&2
+            echo "" >&2
+        fi
+        echo "Daemon log:" >&2
+        journalctl --user -u sideglide.service -n 15 --no-pager >&2 2>/dev/null || true
+        exit 1
+    fi
 fi
 echo ""
-echo "If ~/.local/bin is not in PATH, add it or log in again."
+echo "If $BIN is not in PATH, add it or log in again."
