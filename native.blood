@@ -29,7 +29,7 @@ pub shareable extern service Sys {
     fn udp_open(port: u16) -> i32 = "sg_udp_open"
     fn udp_send(fd: i32, ip: [u8], port: u16, data: [u8]) -> i32 = "sg_udp_send"
     fn udp_broadcast(fd: i32, port: u16, data: [u8]) -> i32 = "sg_udp_broadcast"
-    fn udp_recv(fd: i32, mut buf: [u8], mut src: [u8], timeout_ms: i32) -> i32 = "sg_udp_recv"
+    fn udp_recv(fd: i32, mut buf: [u8], @ptr mut src: [u8], timeout_ms: i32) -> i32 = "sg_udp_recv"
     fn unix_listen(path: [u8]) -> i32 = "sg_unix_listen"
     fn unix_connect(path: [u8], timeout_ms: i32) -> i32 = "sg_unix_connect"
     fn fd_read(fd: i32, mut buf: [u8], timeout_ms: i32) -> i32 = "sg_fd_read"
